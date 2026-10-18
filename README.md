@@ -21,8 +21,8 @@ ENVIRONMENT=pack uvicorn main:app --port 8002  # API FastAPI sur le pack réel (
 python -m scripts.generer_rapport_backtest     # rapport D3 reproductible -> docs/rapport_backtest_ES_v1.0.md
 ```
 
-Modes de l'API (`ENVIRONMENT`) : `dev` = fixtures synthétiques · `pack` = pack gelé ES v1.0 (SHA-256 vérifié) ·
-`prod` = API de la Piste Data. Documentation interactive : `http://localhost:8002/docs`.
+Modes de l'API (`ENVIRONMENT`) : `dev` / `pack` = ES depuis le pack gelé v1.0 (SHA-256 vérifié), GOLD
+synthétique seulement si `DINIKA_AUTORISER_SYNTHETIQUE=1` · `prod` = API de la Piste Data. Documentation interactive : `http://localhost:8002/docs`.
 
 Docker : `docker compose up --build` (HTTP) ou `docker compose -f docker-compose.tls.yml up --build` (HTTPS via Caddy).
 
@@ -32,7 +32,7 @@ Docker : `docker compose up --build` (HTTP) ou `docker compose -f docker-compose
 |---|---|---|
 | D2 indicateurs | `indicators/` | SMA, EMA, RSI, MACD, ATR en batch **et** en incrémental à coût constant (< 5 s) ; recoupement avec le CSV de la Piste Data |
 | D3 walk-forward | `backtest/`, `strategy/` | Fenêtres [train][test] ; calibration du multiplicateur ATR sur train seulement ; résultat issu des seules fenêtres test ; déterministe ; rapport reproductible |
-| D4 risque | `risk/` | Taille en **entier** de contrats ; stop-loss / take-profit par ATR ; exposition et perte max ; aucun paramètre en dur hors `config/` |
+| D4 risque | `risk/` | Taille en **entier** de contrats ; stop-loss / take-profit par ATR ; perte maximale **par trade** (1 % nominal, voir D-021) ; plafond d'exposition par trade et perte maximale globale (D-028), tous deux désactivés par défaut ; plafond par portefeuille (`paper_trading/portfolio.py`, valeur provisoire) ; paramètres de risque dans `config/` |
 | D7 panneau | `dashboard/` | Synthèse < 3 s (mesurée sur le pack réel) ; bandeau d'avertissement en haut de page ; origine des données affichée |
 | D8 paper-trading | `paper_trading/` | Journal horodaté ; courbe de capital ; zone hors-échantillon étanche ; aucun ordre réel |
 | Transverse | `audit/`, `integration/`, `main.py` | Journal d'audit JSON ; SHA-256 du dataset vérifié avant tout calcul ; clés en variables d'environnement |
@@ -50,7 +50,11 @@ SHA-256 `23af73a8a6160b45ead19c53503bf5ef56b1a010a63535297eecbc4b1dbb83ac`.
 - Les 744 dimanches du dataset sont conservés : aucun filtre par jour de semaine.
 - Chaque résultat (API `/provenance/{instrument}`, journal d'audit, rapport) porte la version du dataset
   et son SHA-256. L'origine annoncée (`reel_gele` / `synthetique`) suit la source **réellement** lue.
+- Le SHA-256 est comparé au manifest **et** à l'empreinte officielle épinglée dans `config/instruments.py`
+  (D-024) : un CSV et un manifest modifiés ensemble sont refusés.
 - GOLD ne dispose d'aucun pack réel : il n'existe qu'en fixtures synthétiques et n'est jamais présenté comme réel.
+  L'API le refuse (HTTP 403) sauf si `DINIKA_AUTORISER_SYNTHETIQUE=1` (D-025).
+- Le flux incrémental D2 refuse une bougie déjà vue, plus ancienne ou d'un autre instrument (D-026).
 
 ## 4. Résultats de référence (pack réel ES v1.0)
 
@@ -62,12 +66,16 @@ Détail et définitions : `docs/rapport_backtest_ES_v1.0.md`.
 
 | Train / Test | Trades | Taux de réussite | Sharpe (annualisé √252) | Drawdown max (equity) |
 |---:|---:|---:|---:|---:|
-| 60 / 20 | 125 | 18,4 % | −1,018 | 38,5 % |
-| 250 / 60 | 106 | 36,8 % | 0,186 | 14,5 % |
-| 500 / 120 | 93 | 36,6 % | 0,145 | 9,6 % |
+| 60 / 20 | 103 | 42,7 % | 0,441 | 8,5 % |
+| 250 / 60 | 90 | 44,4 % | 0,533 | 6,0 % |
+| 500 / 120 | 85 | 44,7 % | 0,536 | 6,9 % |
 
-Ces chiffres **valident l'outillage et le protocole hors-échantillon**, pas une stratégie rentable : la règle
-de référence ne l'est pas, et le projet ne promet aucun gain.
+Chiffres après D-023 (positions continues entre fenêtres TEST, à valider). Avant : 250/60 donnait 82 trades,
+34,1 %, Sharpe 0,022, drawdown 17,7 % — sous-estimation due aux positions ignorées en fin de fenêtre.
+
+Ces chiffres **valident l'outillage et le protocole hors-échantillon**, pas une stratégie rentable : un Sharpe
+de 0,53 représente environ deux erreurs-types sur 14,5 ans, pour une seule règle et un seul instrument. Une
+performance passée ne préjuge pas des performances futures, et le projet ne promet aucun gain.
 
 ## 5. Limites assumées et points à valider avec l'encadreur
 
@@ -81,7 +89,23 @@ Détail numéroté dans `docs/decisions.md`.
 - **D-009 — Métriques : tranché.** Sharpe = rendements journaliers de l'equity, annualisé par `√252`.
   Drawdown = chute maximale de l'equity en dollars (capital réel, taille entière, coûts de transaction).
 - **D-003 — ATR/RSI** : D2 (lissage de Wilder) et le CSV de la Piste Data (moyenne simple) diffèrent ; D2 reste indépendant.
-- **D-007 — Position ouverte** en fin de fenêtre non comptée.
+- **D-023 — Positions continues entre fenêtres TEST** (à valider) ; **D-007** : seule la position encore
+  ouverte à la fin des données n'est pas comptée.
+- **D-020 — Bougie d'entrée testée** contre le stop et le take-profit : à valider par l'encadreur (modifie les résultats de référence).
+- **D-021 — Risque par trade** : le dimensionnement vise 1 % du capital courant ; mesuré sur le PACK ES (k = 2,5), la pire perte est de 1,02 % du capital courant.
+- **D-028 — Perte maximale globale** : coupe-circuit codé (`risk/perte_globale.py`) mais désactivé par défaut ;
+  la valeur de la limite est à fixer par l'encadreur.
+- **D-029 — Panneau D7** : capital proposé par défaut = capital de l'instrument (2 000 000 $ pour ES).
+- **D-030 — Contrat « Signal quantitatif » v1.1.0** : `/signal` transmet `signal_entree`,
+  `taux_reussite_historique` (walk-forward 250/60, protocole joint) et `niveau_risque` (volatilité relative).
+  Fiche pour la Piste IA : `docs/contrat_signal_quantitatif.md` — à relire avec elle avant gel.
+- **D-031 — Commission par contrat** : paramètre prévu, 0 par défaut (valeur à fixer par l'encadreur).
+- **D-032 — Routes de l'offre §2.7** : `GET /indicateurs/catalogue`, `GET /indicateurs/{id}?horizon=`,
+  `POST /backtest` + `GET /backtest/{id}/rapport`, `GET /risque/{id}/position`, `GET /risque/alertes`.
+
+Dossier de recette J3 (décisions à valider) : `docs/dossier_recette_J3.md` ; demandes aux autres pistes et
+grille de revue croisée : `docs/demandes_coordination.md`. Journal de travail : `docs/journal_travail.md`.
+- **D-022 — Portefeuille aligné sur D3** : le portefeuille reproduit exactement les trades de D3 pour un seul instrument ; le capital initial est désormais obligatoire.
 - **TLS (D-008)** : configuration Caddy validée structurellement, **jamais exécutée sous Docker** — à faire avant la recette J5.
 - **Intégration** avec `piste-data` / `piste-ia` : services encore en placeholder dans `docker-compose.yml`.
 - Le panneau D7 travaille sur les 1000 dernières bougies du pack (le walk-forward complet dépasse 3 s) — D-011.

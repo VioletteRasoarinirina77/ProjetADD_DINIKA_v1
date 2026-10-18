@@ -36,23 +36,27 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import pandas as pd
 import streamlit as st
 
-from config.instruments import INSTRUMENTS, OrigineDonnees, instruments_avec_donnees_reelles
+from config.instruments import (
+    INSTRUMENTS,
+    OrigineDonnees,
+    instruments_avec_donnees_reelles,
+    resoudre_capital_virtuel,
+)
 from contracts.schemas import Bougie
 from dashboard.alertes import NiveauAlerte, generer_alertes
-from dashboard.synthese import construire_synthese_panneau_risque
+from dashboard.synthese import FENETRE_MAX_BOUGIES_PACK, construire_synthese_panneau_risque
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
-from integration.pack_repository import PackDataRepository
+from integration import source_pack
 from paper_trading.portfolio import simuler_portefeuille
 from paper_trading.simulator import (
     simuler_paper_trading_hors_echantillon,
 )
 
-RACINE_PACK = Path(__file__).parent.parent / "fixtures" / "integration" / "pack_es_v1"
 SOURCE_FIXTURES = "Fixtures synthétiques (démonstration)"
 SOURCE_PACK = "Pack réel gelé v1.0 (SHA-256 vérifié)"
 # Sur le pack réel (4453 bougies), le walk-forward complet dépasse le seuil CDC de 3 s : le panneau
-# travaille sur les dernières bougies (~4 ans de séances). Limite affichée à l'écran.
-FENETRE_PANNEAU_PACK = 1000
+# travaille sur les dernières bougies (~4 ans de séances). Limite affichée à l'écran (D-011).
+FENETRE_PANNEAU_PACK = FENETRE_MAX_BOUGIES_PACK
 
 FIXTURES_PAR_INSTRUMENT = {
     "GOLD": "backtest/bougies_gold_300h.json",
@@ -71,7 +75,7 @@ def charger_bougies(instrument_id: str) -> list[Bougie]:
 
 def charger_bougies_pack(instrument_id: str) -> list[Bougie]:
     """Charge le pack gelé : le SHA-256 est vérifié AVANT tout calcul (ErreurIntegritePack sinon)."""
-    return PackDataRepository(RACINE_PACK).candles_validees(instrument_id)
+    return source_pack.charger_bougies_pack(instrument_id)  # source unique (DINIKA_PACK_DIR)
 
 
 # =============================================================================
@@ -84,7 +88,7 @@ def afficher_panneau_risque_quant(
     instrument_id: str,
     bougies: list[Bougie],
     donnees_issues_du_pack: bool = False,
-    capital_virtuel: float = 10_000.0,
+    capital_virtuel: float | None = None,
     fenetre_max_bougies: int | None = None,
 ) -> None:
     """Affiche UNIQUEMENT le panneau risque/quant -- indicateurs, signal.
@@ -192,8 +196,14 @@ sources_possibles = (
     else [SOURCE_FIXTURES]
 )
 source = st.selectbox("Source des données", sources_possibles)
+# Valeur proposée = capital de l'instrument selon D-012 (2 000 000 $ pour ES) ; l'utilisateur peut la changer,
+# et un « 0 contrat » est alors expliqué avec les chiffres.
 capital_virtuel = st.number_input(
-    "Capital virtuel ($)", min_value=1_000.0, value=10_000.0, step=1_000.0, format="%.0f"
+    "Capital virtuel ($)",
+    min_value=1_000.0,
+    value=resoudre_capital_virtuel(instrument_id),
+    step=1_000.0,
+    format="%.0f",
 )
 
 utilise_le_pack = source == SOURCE_PACK
@@ -238,7 +248,11 @@ st.caption(
 
 plafond_ratio = st.slider("Plafond d'exposition (multiple du capital)", 0.5, 10.0, 3.0, step=0.5)
 bougies_tous_instruments = {iid: charger_bougies(iid) for iid in INSTRUMENTS}
-resultat_portefeuille = simuler_portefeuille(bougies_tous_instruments, plafond_exposition_ratio=plafond_ratio)
+resultat_portefeuille = simuler_portefeuille(
+    bougies_tous_instruments,
+    capital_initial=capital_virtuel,  # capital saisi plus haut dans la page : aucune valeur cachée
+    plafond_exposition_ratio=plafond_ratio,
+)
 
 cp1, cp2, cp3 = st.columns(3)
 cp1.metric("Capital final (portefeuille)", f"${resultat_portefeuille.capital_final:,.2f}")

@@ -31,6 +31,7 @@ import json
 from pathlib import Path
 
 from audit.logger import journaliser_decision
+from config.instruments import INSTRUMENTS
 from contracts.schemas import Bougie
 from integration.charger_donnees_pack import charger_bougies_depuis_csv_pack
 
@@ -109,6 +110,24 @@ class PackDataRepository:
                 f"(DATA_CONTRACT.md §15) -- ne pas continuer sans vérifier avec "
                 f"la Piste DATA."
             )
+
+        # D-024 : le manifest seul ne suffit pas (il peut avoir été recalculé après une modification du
+        # CSV). L'empreinte officielle épinglée dans config/instruments.py fait foi.
+        sha_officiel = self._sha_officiel()
+        if sha_officiel is not None and sha_reel != sha_officiel:
+            raise ErreurIntegritePack(
+                f"Le dataset {chemin.name} ne correspond pas à l'empreinte officielle de "
+                f"{self._manifest['instrument']} (attendue {sha_officiel}, obtenue {sha_reel}), "
+                f"bien que le manifest soit cohérent : CSV et manifest ont pu être modifiés ensemble. "
+                f"Une nouvelle version du dataset exige de mettre à jour sha256_dataset_attendu "
+                f"(config/instruments.py) après validation avec la Piste DATA."
+            )
+
+    def _sha_officiel(self) -> str | None:
+        instrument = self._manifest.get("instrument")
+        if instrument not in INSTRUMENTS:
+            return None
+        return INSTRUMENTS[instrument].sha256_dataset_attendu
 
     # ------------------------------------------------------------------
     # Qualité (équivalent local de DataRepository.quality())

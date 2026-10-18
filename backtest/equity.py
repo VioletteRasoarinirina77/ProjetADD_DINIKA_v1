@@ -5,8 +5,9 @@ L'equity est la valeur du compte virtuel à la clôture de chaque bougie, en dol
                 + PnL des trades déjà clôturés à t (coût de transaction inclus)
                 + PnL latent de la position ouverte à t, valorisée au Close de t (mark-to-market).
 
-Une position encore ouverte à la fin de la fenêtre n'est pas un trade comptabilisé (D-007) : elle
-n'apparaît donc pas non plus dans la courbe, ce qui garde la série continue d'une fenêtre à l'autre.
+Une position encore ouverte à la fin de `df` n'est pas un trade comptabilisé (D-007) : elle n'apparaît
+donc pas non plus dans la courbe. Le walk-forward appelle cette fonction une seule fois sur toute la zone
+TEST (D-023) : une position qui franchit une frontière de fenêtre y est valorisée normalement.
 """
 
 from __future__ import annotations

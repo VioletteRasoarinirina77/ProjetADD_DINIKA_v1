@@ -99,6 +99,59 @@ class ParametresRisque(BaseModel):
         gt=0,
     )
 
+    # Perte maximale globale (D-028), en % du plus haut du capital RÉALISÉ : au-delà, aucune nouvelle
+    # entrée n'est ouverte (les positions en cours gardent leurs stops) ; les entrées reprennent quand le
+    # capital remonte sous la limite. None = coupe-circuit désactivé (défaut ; valeur à fixer par
+    # l'encadreur).
+    perte_max_globale_pourcentage: float | None = Field(
+        default=None,
+        gt=0,
+        lt=100,
+    )
+
+    # Grille de calibration D3 du multiplicateur ATR du stop : le walk-forward retient, sur chaque TRAIN,
+    # la valeur de meilleur Sharpe. Valeurs de travail, à valider par l'encadreur (point A4).
+    candidats_multiplicateur_atr: list[float] = Field(
+        default_factory=lambda: [1.5, 2.0, 2.5, 3.0],
+        min_length=1,
+    )
+
+    @model_validator(mode="after")
+    def candidats_strictement_positifs(self):
+        """Refuse un multiplicateur candidat nul ou négatif (stop au prix d'entrée ou au-dessus)."""
+        if any(k <= 0 for k in self.candidats_multiplicateur_atr):
+            raise ValueError(
+                f"candidats_multiplicateur_atr doit ne contenir que des valeurs > 0 "
+                f"(reçu : {self.candidats_multiplicateur_atr})."
+            )
+        return self
+
+
+class ParametresSignalQuantitatif(BaseModel):
+    """Paramètres des champs du contrat « Signal quantitatif » v1.1 (D-030), valeurs de travail à valider.
+
+    - niveau de risque (D4) : percentile de l'ATR rapporté au prix parmi les `fenetre_percentile_volatilite`
+      dernières séances ; sous `seuil_risque_faible` -> faible, au-dessus de `seuil_risque_eleve` -> élevé ;
+    - taux de réussite historique (D3) : walk-forward `taille_train_validation` / `taille_test_validation`
+      (référence du rapport D3).
+    """
+
+    fenetre_percentile_volatilite: int = Field(250, ge=2)
+    seuil_risque_faible: float = Field(0.33, gt=0, lt=1)
+    seuil_risque_eleve: float = Field(0.66, gt=0, lt=1)
+    taille_train_validation: int = Field(250, gt=0)
+    taille_test_validation: int = Field(60, gt=0)
+
+    @model_validator(mode="after")
+    def seuils_ordonnes(self):
+        """Le seuil « faible » doit être strictement inférieur au seuil « élevé »."""
+        if self.seuil_risque_faible >= self.seuil_risque_eleve:
+            raise ValueError(
+                f"seuil_risque_faible ({self.seuil_risque_faible}) doit être < "
+                f"seuil_risque_eleve ({self.seuil_risque_eleve})."
+            )
+        return self
+
 
 class InstrumentConfig(BaseModel):
     """Configuration complète d'un instrument."""
@@ -120,11 +173,18 @@ class InstrumentConfig(BaseModel):
         ge=0,
     )
 
+    # Commission de courtage en dollars par contrat et par aller-retour (D-031), déduite du PnL en dollars
+    # en plus du spread. 0 par défaut : résultats de référence inchangés tant que l'encadreur ne fixe pas
+    # la valeur. Le PnL en points (taux de réussite) n'en dépend pas : il mesure la qualité du signal.
+    commission_par_contrat_dollars: float = Field(0.0, ge=0)
+
     sources: list[SourceDonnees]
 
     risque: ParametresRisque = Field(
         default_factory=ParametresRisque
     )
+
+    signal: ParametresSignalQuantitatif = Field(default_factory=ParametresSignalQuantitatif)
 
     # Capital virtuel par défaut de l'instrument (D-012) : configurable, jamais figé dans le code
     # de calcul. Le dimensionnement reste automatique (nombre ENTIER de contrats, 1 % de risque).
@@ -134,6 +194,12 @@ class InstrumentConfig(BaseModel):
     # champ est traité comme SYNTHETIQUE tant qu'un pack gelé réel n'a pas
     # été livré et vérifié -- jamais l'inverse.
     origine_donnees: OrigineDonnees = OrigineDonnees.SYNTHETIQUE
+
+    # Empreinte SHA-256 OFFICIELLE du dataset gelé accepté pour cet instrument (D-024). Le manifest du pack
+    # prouve seulement que le CSV n'a pas changé DEPUIS le manifest ; cette valeur, versionnée avec le code,
+    # refuse aussi un pack dont le CSV ET le manifest auraient été modifiés ensemble. Une nouvelle version
+    # du dataset exige donc une modification explicite (et tracée) de cette valeur. None = aucun pack réel.
+    sha256_dataset_attendu: str | None = None
 
     @model_validator(mode="after")
     def une_seule_source_primaire(self):
@@ -241,11 +307,22 @@ INSTRUMENTS: dict[str, InstrumentConfig] = {
         # SHA-256 (voir integration/pack_repository.py et
         # fixtures/integration/pack_es_v1/reproducibility/DATASET_MANIFEST.json).
         origine_donnees=OrigineDonnees.REEL_GELE,
+        # DINIKA_ES_QUANT_PACK v1.0 (reproducibility/DATASET_MANIFEST.json et ES_METADATA.json du pack).
+        sha256_dataset_attendu="23af73a8a6160b45ead19c53503bf5ef56b1a010a63535297eecbc4b1dbb83ac",
     ),
 }
 
 
 VARIABLE_ENV_CAPITAL = "DINIKA_CAPITAL_VIRTUEL"
+
+# D-025 : les instruments SYNTHETIQUES (fixtures) ne sont servis par l'API que sur autorisation explicite.
+VARIABLE_ENV_SYNTHETIQUE = "DINIKA_AUTORISER_SYNTHETIQUE"
+_VALEURS_VRAIES = {"1", "true", "oui", "yes"}
+
+
+def synthetique_autorise() -> bool:
+    """Vrai si `DINIKA_AUTORISER_SYNTHETIQUE` vaut 1/true/oui/yes (insensible à la casse) ; faux sinon."""
+    return os.getenv(VARIABLE_ENV_SYNTHETIQUE, "").strip().lower() in _VALEURS_VRAIES
 
 
 def resoudre_capital_virtuel(instrument_id: str, capital_virtuel: float | None = None) -> float:

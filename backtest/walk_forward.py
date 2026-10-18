@@ -14,27 +14,28 @@ Méthodologie :
     - Une seule position ouverte à la fois.
     - Stop-loss et take-profit calculés à l'entrée.
     - Coût de transaction basé sur spread_points de la configuration.
+    - Zone TEST simulée d'un seul tenant : une position ouverte continue d'une fenêtre à la
+      suivante avec ses stop/take-profit d'entrée (D-023).
 
 Métriques (décision D-009, figée) : Sharpe journalier annualisé par racine(252) et drawdown, tous deux
 sur la courbe d'equity en dollars ; capital virtuel configurable, taille automatique (D-012).
 
 Important :
     Des choix méthodologiques restent à valider par l'encadreur :
-    - traitement d'une position encore ouverte à la fin d'une fenêtre ;
+    - continuité des positions entre fenêtres TEST (D-023) ;
     - sémantique exacte du coût de transaction ;
     - grille de calibration du multiplicateur ATR.
 """
 
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 
 from backtest.equity import courbe_equity
 from backtest.metrics import calculer_metriques
-from backtest.simulator import simuler_trades
-from config.instruments import obtenir_config, resoudre_capital_virtuel
-from contracts.schemas import Bougie, ValidationBacktest
+from backtest.simulator import simuler_trades, simuler_trades_detaille
+from config.instruments import ParametresRisque, obtenir_config, resoudre_capital_virtuel
+from contracts.schemas import Bougie, ProtocoleValidation, ValidationBacktest
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
 from strategy.rules import ajouter_signaux, generer_signaux_entree
 
@@ -51,9 +52,9 @@ __all__ = [
     "walk_forward_backtest",
 ]
 
-# Choix méthodologique conservé pour la calibration D3.
-# À valider par l'encadreur avant de le considérer comme définitif.
-CANDIDATS_MULTIPLICATEUR_ATR = [1.5, 2.0, 2.5, 3.0]
+# Grille PAR DÉFAUT, en lecture seule (compatibilité des imports). La calibration lit la grille de
+# l'instrument : `config/instruments.py`, `ParametresRisque.candidats_multiplicateur_atr` (point A4).
+CANDIDATS_MULTIPLICATEUR_ATR = tuple(ParametresRisque().candidats_multiplicateur_atr)
 
 # Organisation : la règle de signal vit dans strategy/rules.py, la simulation des trades
 # dans backtest/simulator.py, les métriques dans backtest/metrics.py ; ce module
@@ -122,16 +123,13 @@ def calibrer_multiplicateur_atr(
 
     La configuration globale de l'instrument n'est jamais modifiée.
     """
-    meilleur_k = (
-        obtenir_config(
-            instrument_id
-        ).risque.multiplicateur_atr_stop
-    )
+    config = obtenir_config(instrument_id)
+    meilleur_k = config.risque.multiplicateur_atr_stop
 
     meilleur_sharpe = -float("inf")
-    multiplicateur = obtenir_config(instrument_id).multiplicateur_contrat
+    multiplicateur = config.multiplicateur_contrat
 
-    for k_candidat in CANDIDATS_MULTIPLICATEUR_ATR:
+    for k_candidat in config.risque.candidats_multiplicateur_atr:
         trades_candidat = simuler_trades(
             train,
             instrument_id,
@@ -232,39 +230,47 @@ def walk_forward_backtest(
             f"{taille_train + taille_test} minimum)."
         )
 
-    tous_les_trades: list[dict] = []
-    multiplicateur = obtenir_config(instrument_id).multiplicateur_contrat
-    capital_courant = float(capital_virtuel)
-    morceaux_equity = [np.array([capital_courant])]
+    # D-023 : les fenêtres TEST sont contiguës et forment UNE zone simulée d'un seul tenant. Une position
+    # ouverte en fin de fenêtre continue sur la suivante avec ses stop et take-profit d'origine, et un
+    # signal sur la dernière bougie d'une fenêtre est exécuté à l'Open de la suivante. Auparavant, chaque
+    # fenêtre était simulée isolément et ces positions disparaissaient (D-007), surtout des gagnantes
+    # encore en cours : le taux de réussite et le Sharpe étaient biaisés.
+    debut_zone_test = taille_train
+    zone_test = df.iloc[debut_zone_test : debut_zone_test + len(fenetres) * taille_test]
 
-    for train, test in fenetres:
-        # Calibration UNIQUEMENT sur TRAIN.
-        k_calibre = calibrer_multiplicateur_atr(
-            train,
-            instrument_id,
-            capital_courant,
-        )
+    multiplicateur_par_fenetre: list[float] = []
 
-        # Application du paramètre calibré sur TEST.
-        trades_test = simuler_trades(
-            test,
-            instrument_id,
-            capital_courant,
-            k_calibre,
-        )
-        equity_fenetre = courbe_equity(test, trades_test, capital_courant, multiplicateur)
+    def multiplicateur_pour_bougie(i: int, capital_realise: float) -> float:
+        # Calibration UNIQUEMENT sur le TRAIN de la fenêtre qui commence en i, avec le capital réalisé
+        # connu à ce moment ; le multiplicateur vaut ensuite pour les entrées décidées dans cette fenêtre.
+        if i % taille_test == 0:
+            train, _ = fenetres[i // taille_test]
+            multiplicateur_par_fenetre.append(
+                calibrer_multiplicateur_atr(train, instrument_id, capital_realise)
+            )
+        return multiplicateur_par_fenetre[-1]
 
-        tous_les_trades.extend(
-            trades_test
-        )
-        morceaux_equity.append(equity_fenetre[1:])
-        # Les fenêtres TEST sont contiguës : le capital réalisé se reporte de l'une à l'autre.
-        capital_courant = float(equity_fenetre[-1])
-
-    return calculer_metriques(
-        tous_les_trades,
-        np.concatenate(morceaux_equity),
+    trades_test, _position_ouverte_fin = simuler_trades_detaille(
+        zone_test,
+        instrument_id,
+        capital_virtuel,
+        multiplicateur_pour_bougie,
     )
+    multiplicateur = obtenir_config(instrument_id).multiplicateur_contrat
+
+    metriques = calculer_metriques(
+        trades_test,
+        courbe_equity(zone_test, trades_test, capital_virtuel, multiplicateur),
+    )
+    # Aucune métrique publiée sans son protocole (offre technique, engagement méthodologique).
+    metriques.protocole = ProtocoleValidation(
+        taille_train=taille_train,
+        taille_test=taille_test,
+        nb_fenetres=len(fenetres),
+        debut_test=zone_test.index[0],
+        fin_test=zone_test.index[-1],
+    )
+    return metriques
 
 
 if __name__ == "__main__":

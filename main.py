@@ -22,34 +22,58 @@ Source des Bougies (voir obtenir_bougies()) :
 """
 
 import json
+import math
 import os
 import time
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
 
 from audit.logger import journaliser_decision, journaliser_requete
 from backtest.walk_forward import walk_forward_backtest
 from config.instruments import (
     INSTRUMENTS,
+    VARIABLE_ENV_SYNTHETIQUE,
     OrigineDonnees,
+    instruments_avec_donnees_reelles,
     obtenir_config,
     resoudre_capital_portefeuille,
+    synthetique_autorise,
 )
-from contracts.schemas import Bougie, SignalQuantitatif, ValidationBacktest
+from contracts.schemas import (
+    VERSION_CONTRAT_SIGNAL,
+    Bougie,
+    IndicateursHorodates,
+    IndicateursTechniques,
+    PositionRisque,
+    SignalQuantitatif,
+    ValidationBacktest,
+)
+from dashboard.alertes import Alerte, generer_alertes
+from dashboard.synthese import FENETRE_MAX_BOUGIES_PACK, construire_synthese_panneau_risque
 from data.repository import DataRepository
+from indicators.conventions import observations_requises
 from indicators.incremental import EtatIndicateurs, mettre_a_jour
+from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
 from integration.pack_repository import ErreurIntegritePack, PackDataRepository
 from integration.reconciliation import AnomalieReconciliation, comparer_sources
-from integration.source_pack import PACK_DIR_DEFAUT, creer_repository_pack  # noqa: F401  (PACK_DIR_DEFAUT réexporté)
+from integration.source_pack import (  # noqa: F401  (PACK_DIR_DEFAUT réexporté)
+    PACK_DIR_DEFAUT,
+    creer_repository_pack,
+)
 from paper_trading.portfolio import (
     PLAFOND_EXPOSITION_RATIO_DEFAUT,
     ResultatPortefeuille,
     simuler_portefeuille,
 )
+from risk.niveau_risque import evaluer_niveau_risque
 from risk.position_sizing import calculer_risque
+from strategy.rules import croisement_haussier
 
 load_dotenv()
 
@@ -93,9 +117,10 @@ async def middleware_journal_audit(request: Request, call_next):
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
+# Fixtures SYNTHÉTIQUES, servies uniquement si DINIKA_AUTORISER_SYNTHETIQUE l'autorise (D-025). ES n'y figure
+# pas : un instrument adossé à un pack réel n'est jamais servi depuis une fixture.
 FIXTURES_PAR_INSTRUMENT = {
     "GOLD": "backtest/bougies_gold_150h.json",
-    "ES": "backtest/bougies_es_150h.json",
 }
 
 
@@ -168,15 +193,16 @@ def obtenir_bougies_via_api(instrument_id: str) -> list[Bougie]:
 
 
 
-PACK_DIR_DEFAUT = FIXTURES_DIR / "integration" / "pack_es_v1"
+
 
 
 def _creer_repository_pack() -> PackDataRepository:
     """Repository sur le pack gelé livré par la Piste Data (SHA-256 vérifié).
 
-    Dossier configurable par DINIKA_PACK_DIR, sinon le pack versionné du dépôt.
+    Délègue à la source unique (`integration/source_pack.py`) : dossier configurable par
+    DINIKA_PACK_DIR, sinon le pack versionné du dépôt.
     """
-    return PackDataRepository(os.getenv("DINIKA_PACK_DIR", str(PACK_DIR_DEFAUT)))
+    return creer_repository_pack()
 
 
 def _instrument_est_reel(instrument_id: str) -> bool:
@@ -209,6 +235,17 @@ def obtenir_bougies(instrument_id: str) -> list[Bougie]:
                 status_code=503,
                 detail=f"Pack de données inutilisable pour {instrument_id} : {erreur}",
             ) from erreur
+
+    # D-025 : une fixture synthétique n'est servie que sur autorisation explicite, pour qu'un déploiement
+    # ne puisse pas produire par mégarde des signaux sur des données inventées.
+    if instrument_id in INSTRUMENTS and not synthetique_autorise():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"{instrument_id} ne dispose que de données SYNTHÉTIQUES (fixtures de démonstration). "
+                f"Définir {VARIABLE_ENV_SYNTHETIQUE}=1 pour les autoriser explicitement."
+            ),
+        )
 
     return obtenir_bougies_depuis_fixtures(instrument_id)
 
@@ -267,9 +304,11 @@ def _etat_ou_chauffer(instrument_id: str) -> EtatIndicateurs:
             )
 
         etat = EtatIndicateurs()
+        etat_precedent = etat
         indicateurs = None
 
         for bougie in bougies_historiques:
+            etat_precedent = etat
             etat, indicateurs = mettre_a_jour(
                 etat,
                 bougie,
@@ -282,25 +321,67 @@ def _etat_ou_chauffer(instrument_id: str) -> EtatIndicateurs:
 
         _etats_indicateurs[instrument_id] = etat
 
-        derniere_bougie = bougies_historiques[-1]
-
-        risque = calculer_risque(
-            derniere_bougie.close,
-            indicateurs.atr_14,
-            instrument_id,
-        )
-
-        _dernier_signal[instrument_id] = SignalQuantitatif(
-            instrument_id=derniere_bougie.instrument_id,
-            source=derniere_bougie.source,
-            timeframe=derniere_bougie.timeframe,
-            timestamp=derniere_bougie.timestamp,
-            indicateurs=indicateurs,
-            risque=risque,
-            validation=None,
+        _dernier_signal[instrument_id] = _construire_signal(
+            bougies_historiques[-1],
+            indicateurs,
+            etat_precedent,
+            etat,
+            _validation_historique(instrument_id, bougies_historiques),
         )
 
     return _etats_indicateurs[instrument_id]
+
+
+def _validation_historique(instrument_id: str, bougies: list[Bougie]) -> ValidationBacktest | None:
+    """Walk-forward D3 de référence (protocole dans config, D-030) dont vient `taux_reussite_historique`.
+
+    Calculé une fois à la chauffe, puis réutilisé à chaque nouvelle bougie : sur un long historique, une
+    bougie de plus ne change pas sensiblement le taux, et la mise à jour reste à coût constant (D2 < 5 s).
+    Historique trop court pour une fenêtre : None, aucun taux n'est publié (jamais inventé).
+    """
+    parametres = obtenir_config(instrument_id).signal
+    try:
+        return walk_forward_backtest(
+            bougies,
+            instrument_id,
+            parametres.taille_train_validation,
+            parametres.taille_test_validation,
+        )
+    except ValueError:
+        return None
+
+
+def _construire_signal(
+    bougie: Bougie,
+    indicateurs: IndicateursTechniques,
+    etat_avant: EtatIndicateurs,
+    etat_apres: EtatIndicateurs,
+    validation: ValidationBacktest | None,
+) -> SignalQuantitatif:
+    """Assemble le contrat « Signal quantitatif » v1.1 de `bougie` (D2 + D3 + D4, D-030)."""
+    config = obtenir_config(bougie.instrument_id)
+    evaluation = (
+        evaluer_niveau_risque(etat_apres.derniers_atr_pourcentage, config.signal)
+        if indicateurs.atr_14 is not None
+        else None
+    )
+    return SignalQuantitatif(
+        instrument_id=bougie.instrument_id,
+        source=bougie.source,
+        timeframe=bougie.timeframe,
+        timestamp=bougie.timestamp,
+        indicateurs=indicateurs,
+        risque=calculer_risque(bougie.close, indicateurs.atr_14, bougie.instrument_id),
+        validation=validation,
+        signal_entree=(
+            croisement_haussier(etat_avant.au_dessus_sma, etat_apres.au_dessus_sma)
+            if indicateurs.sma_20 is not None
+            else None
+        ),
+        taux_reussite_historique=validation.taux_reussite if validation is not None else None,
+        niveau_risque=evaluation.niveau if evaluation is not None else None,
+        evaluation_risque=evaluation,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -364,6 +445,10 @@ def obtenir_signal(instrument_id: str) -> SignalQuantitatif:
             "taille_position_recommandee": (
                 signal.risque.taille_position_recommandee
             ),
+            "version_contrat": signal.version_contrat,
+            "signal_entree": signal.signal_entree,
+            "taux_reussite_historique": signal.taux_reussite_historique,
+            "niveau_risque": signal.niveau_risque,
         },
     )
 
@@ -410,13 +495,14 @@ def ingerer_bougie(
             nouvelle_bougie,
         )
 
-        _etats_indicateurs[instrument_id] = nouvel_etat
-
-        risque = calculer_risque(
-            nouvelle_bougie.close,
-            indicateurs.atr_14,
-            instrument_id,
+        signal = _construire_signal(
+            nouvelle_bougie,
+            indicateurs,
+            etat_actuel,
+            nouvel_etat,
+            _dernier_signal[instrument_id].validation,
         )
+        _etats_indicateurs[instrument_id] = nouvel_etat
 
     except HTTPException:
         raise
@@ -426,16 +512,6 @@ def ingerer_bougie(
             status_code=422,
             detail=str(erreur),
         ) from erreur
-
-    signal = SignalQuantitatif(
-        instrument_id=nouvelle_bougie.instrument_id,
-        source=nouvelle_bougie.source,
-        timeframe=nouvelle_bougie.timeframe,
-        timestamp=nouvelle_bougie.timestamp,
-        indicateurs=indicateurs,
-        risque=risque,
-        validation=None,
-    )
 
     _dernier_signal[instrument_id] = signal
 
@@ -447,6 +523,8 @@ def ingerer_bougie(
             "close": nouvelle_bougie.close,
             "rsi_14": signal.indicateurs.rsi_14,
             "atr_14": signal.indicateurs.atr_14,
+            "signal_entree": signal.signal_entree,
+            "niveau_risque": signal.niveau_risque,
         },
     )
 
@@ -599,6 +677,263 @@ def obtenir_portefeuille(
     )
 
     return resultat
+
+
+# ---------------------------------------------------------------------------
+# ROUTES DE L'OFFRE TECHNIQUE §2.7 (D-032) : D2 indicateurs, D3 backtest, D4 risque.
+# Elles RÉUTILISENT les calculs existants : aucune nouvelle règle quantitative.
+# ---------------------------------------------------------------------------
+
+AVERTISSEMENT_RESULTAT_HISTORIQUE = (
+    "Résultat historique hors-échantillon : il ne préjuge pas des performances futures. "
+    "Outil d'aide à la décision, aucune promesse de gain."
+)
+NB_RAPPORTS_BACKTEST_CONSERVES = 100  # mémoire du service ; perdus au redémarrage (rejouables, déterministes)
+
+CATALOGUE_INDICATEURS = [
+    {"nom": "sma_20", "description": "Moyenne mobile simple des clôtures", "methode": "pandas-ta sma"},
+    {"nom": "ema_20", "description": "Moyenne mobile exponentielle des clôtures (alpha = 2 / (n + 1))",
+     "methode": "pandas-ta ema"},
+    {"nom": "rsi_14", "description": "Relative Strength Index, lissage de Wilder",
+     "methode": "pandas-ta rsi"},
+    {"nom": "macd", "description": "EMA rapide moins EMA lente des clôtures", "methode": "pandas-ta macd"},
+    {"nom": "macd_signal", "description": "EMA de la ligne MACD", "methode": "pandas-ta macd"},
+    {"nom": "atr_14", "description": "Average True Range, lissage de Wilder", "methode": "pandas-ta atr"},
+]
+
+
+def _verifier_instrument(instrument_id: str) -> None:
+    if instrument_id not in INSTRUMENTS:
+        raise HTTPException(status_code=404, detail=f"Instrument inconnu : {instrument_id}")
+
+
+def _nombre_ou_none(valeur) -> float | None:
+    return None if valeur is None or math.isnan(valeur) else float(valeur)
+
+
+@app.get("/indicateurs/catalogue")
+def obtenir_catalogue_indicateurs() -> dict:
+    """Catalogue D2 : indicateurs publiés, méthode, périodes et chauffe par instrument (D-032)."""
+    return {
+        "version_contrat": VERSION_CONTRAT_SIGNAL,
+        "indicateurs": CATALOGUE_INDICATEURS,
+        "instruments": {
+            instrument_id: {
+                "timeframe": config.timeframe_defaut,
+                "origine_donnees": config.origine_donnees.value,
+                "periodes": config.indicateurs.model_dump(),
+                "observations_requises": observations_requises(config.indicateurs),
+            }
+            for instrument_id, config in INSTRUMENTS.items()
+        },
+    }
+
+
+@app.get("/indicateurs/{instrument_id}", response_model=list[IndicateursHorodates])
+def obtenir_indicateurs(
+    instrument_id: str,
+    horizon: int = Query(1, ge=1, le=10_000, description="Nombre de bougies les plus récentes"),
+) -> list[IndicateursHorodates]:
+    """Indicateurs D2 des `horizon` dernières bougies de l'historique source (pack ou API Data).
+
+    Calcul batch (`indicators/technical.py`) ; une valeur en chauffe vaut `null`, jamais 0. Les bougies
+    injectées par `POST /bougie` n'appartiennent pas à l'historique source : voir `/signal` pour la dernière.
+    """
+    _verifier_instrument(instrument_id)
+    bougies = obtenir_bougies(instrument_id)
+    try:
+        df = ajouter_indicateurs(bougies_vers_dataframe(bougies), instrument_id)
+    except ValueError as erreur:
+        raise HTTPException(status_code=422, detail=str(erreur)) from erreur
+    colonnes = list(IndicateursTechniques.model_fields)
+    return [
+        IndicateursHorodates(timestamp=timestamp, **{c: _nombre_ou_none(ligne[c]) for c in colonnes})
+        for timestamp, ligne in df.tail(horizon).iterrows()
+    ]
+
+
+class AlertesInstrument(BaseModel):
+    """Alertes D7 d'un instrument, calculées sur la synthèse risque (route `GET /risque/alertes`)."""
+
+    instrument_id: str
+    alertes: list[Alerte]
+    duree_calcul_secondes: float
+
+
+@app.get("/risque/alertes", response_model=list[AlertesInstrument])
+def obtenir_alertes_risque(instruments: str | None = None) -> list[AlertesInstrument]:
+    """Alertes de risque (drawdown, Sharpe, taille nulle, ATR, nombre de trades) par instrument.
+
+    Par défaut : les instruments adossés à des données réelles. Synthèse sur les `FENETRE_MAX_BOUGIES_PACK`
+    dernières bougies (D-011), capital de l'instrument (D-012).
+    """
+    instrument_ids = (
+        [i.strip() for i in instruments.split(",") if i.strip()]
+        if instruments
+        else instruments_avec_donnees_reelles()
+    )
+    for instrument_id in instrument_ids:
+        _verifier_instrument(instrument_id)
+    reponse = []
+    for instrument_id in instrument_ids:
+        bougies = obtenir_bougies(instrument_id)
+        try:
+            synthese = construire_synthese_panneau_risque(
+                instrument_id,
+                bougies,
+                donnees_issues_du_pack=_instrument_est_reel(instrument_id),
+                fenetre_max_bougies=FENETRE_MAX_BOUGIES_PACK,
+            )
+        except ValueError as erreur:
+            raise HTTPException(status_code=422, detail=f"{instrument_id} : {erreur}") from erreur
+        alertes, duree = generer_alertes(synthese)
+        reponse.append(
+            AlertesInstrument(
+                instrument_id=instrument_id, alertes=alertes, duree_calcul_secondes=round(duree, 4)
+            )
+        )
+    journaliser_decision(
+        "alertes_risque",
+        ",".join(instrument_ids),
+        {"nb_alertes": {r.instrument_id: len(r.alertes) for r in reponse}},
+    )
+    return reponse
+
+
+@app.get("/risque/{instrument_id}/position", response_model=PositionRisque)
+def obtenir_position_risque(
+    instrument_id: str,
+    capital_virtuel: float | None = Query(None, gt=0, description="Défaut : capital de l'instrument (D-012)"),
+) -> PositionRisque:
+    """Dimensionnement D4 sur la dernière bougie connue : taille, stop, take-profit, niveau de risque."""
+    _verifier_instrument(instrument_id)
+    try:
+        etat = _etat_ou_chauffer(instrument_id)
+        signal = _dernier_signal[instrument_id]
+        risque = calculer_risque(
+            etat.close_precedent, signal.indicateurs.atr_14, instrument_id, capital_virtuel
+        )
+    except HTTPException:
+        raise
+    except (ValueError, KeyError) as erreur:
+        raise HTTPException(status_code=422, detail=str(erreur)) from erreur
+    position = PositionRisque(
+        instrument_id=instrument_id,
+        timestamp=signal.timestamp,
+        prix_reference=etat.close_precedent,
+        risque=risque,
+        niveau_risque=signal.niveau_risque,
+        evaluation_risque=signal.evaluation_risque,
+    )
+    journaliser_decision(
+        "position_risque",
+        instrument_id,
+        {
+            "taille_position_recommandee": risque.taille_position_recommandee,
+            "niveau_risque": signal.niveau_risque,
+        },
+    )
+    return position
+
+
+class DemandeBacktest(BaseModel):
+    """Corps de `POST /backtest` (offre §2.7 : stratégie, période, protocole walk-forward)."""
+
+    instrument_id: str
+    strategie: Literal["croisement_close_sma20"] = "croisement_close_sma20"
+    debut: datetime | None = None
+    fin: datetime | None = None
+    taille_train: int | None = Field(None, gt=0, description="Défaut : protocole de référence (250)")
+    taille_test: int | None = Field(None, gt=0, description="Défaut : protocole de référence (60)")
+    capital_virtuel: float | None = Field(None, gt=0)
+
+    @field_validator("debut", "fin")
+    @classmethod
+    def date_avec_fuseau(cls, valeur: datetime | None) -> datetime | None:
+        """Refuse une date naïve : les bougies sont horodatées en UTC."""
+        if valeur is not None and valeur.tzinfo is None:
+            raise ValueError("La date doit préciser son fuseau horaire (ex. 2020-01-01T00:00:00Z).")
+        return valeur
+
+
+class RapportBacktest(BaseModel):
+    """Résultat enregistré d'un `POST /backtest`, relu par `GET /backtest/{id}/rapport`."""
+
+    id_backtest: str
+    cree_le: datetime
+    demande: DemandeBacktest
+    nb_bougies: int
+    resultat: ValidationBacktest
+    provenance: dict
+    avertissement: str = AVERTISSEMENT_RESULTAT_HISTORIQUE
+
+
+_rapports_backtest: dict[str, RapportBacktest] = {}
+
+
+@app.post("/backtest", response_model=RapportBacktest, status_code=201)
+def lancer_backtest(demande: DemandeBacktest) -> RapportBacktest:
+    """Lance un walk-forward D3 sur une période choisie et enregistre son rapport (identifiant renvoyé)."""
+    _verifier_instrument(demande.instrument_id)
+    if demande.debut and demande.fin and demande.debut >= demande.fin:
+        raise HTTPException(status_code=422, detail="debut doit précéder fin.")
+    parametres = obtenir_config(demande.instrument_id).signal
+    taille_train = demande.taille_train or parametres.taille_train_validation
+    taille_test = demande.taille_test or parametres.taille_test_validation
+
+    bougies = [
+        b
+        for b in obtenir_bougies(demande.instrument_id)
+        if (demande.debut is None or b.timestamp >= demande.debut)
+        and (demande.fin is None or b.timestamp <= demande.fin)
+    ]
+    try:
+        resultat = walk_forward_backtest(
+            bougies, demande.instrument_id, taille_train, taille_test, demande.capital_virtuel
+        )
+    except ValueError as erreur:
+        raise HTTPException(status_code=422, detail=str(erreur)) from erreur
+
+    rapport = RapportBacktest(
+        id_backtest=uuid.uuid4().hex,
+        cree_le=datetime.now(UTC),
+        demande=demande.model_copy(update={"taille_train": taille_train, "taille_test": taille_test}),
+        nb_bougies=len(bougies),
+        resultat=resultat,
+        provenance=_provenance_donnees(demande.instrument_id),
+    )
+    _rapports_backtest[rapport.id_backtest] = rapport
+    while len(_rapports_backtest) > NB_RAPPORTS_BACKTEST_CONSERVES:
+        _rapports_backtest.pop(next(iter(_rapports_backtest)))
+
+    journaliser_decision(
+        "backtest_lance",
+        demande.instrument_id,
+        {
+            "id_backtest": rapport.id_backtest,  # identifiant de corrélation du rapport
+            "taille_train": taille_train,
+            "taille_test": taille_test,
+            "nb_bougies": len(bougies),
+            "nb_trades": resultat.nb_trades,
+            "taux_reussite": resultat.taux_reussite,
+            "sha256": rapport.provenance.get("sha256"),
+        },
+    )
+    return rapport
+
+
+@app.get("/backtest/{id_backtest}/rapport", response_model=RapportBacktest)
+def obtenir_rapport_backtest(id_backtest: str) -> RapportBacktest:
+    """Relit le rapport d'un backtest lancé par `POST /backtest` (404 si inconnu ou service redémarré)."""
+    if id_backtest not in _rapports_backtest:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Rapport {id_backtest} introuvable (inconnu, ou service redémarré : "
+                "relancer POST /backtest)."
+            ),
+        )
+    return _rapports_backtest[id_backtest]
 
 
 # ---------------------------------------------------------------------------

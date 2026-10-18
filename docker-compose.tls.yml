@@ -21,6 +21,7 @@ services:
     environment:
       - ENVIRONMENT=${ENVIRONMENT:-dev}
       - PISTE_DATA_API_URL=${PISTE_DATA_API_URL:-http://piste-data:8001}
+      - DINIKA_AUTORISER_SYNTHETIQUE=${DINIKA_AUTORISER_SYNTHETIQUE:-0}   # D-025
     volumes:
       - ./logs:/app/logs
     networks:

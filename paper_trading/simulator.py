@@ -37,7 +37,6 @@ from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
 from risk.position_sizing import calculer_risque
 from strategy.rules import ajouter_signaux
 
-
 CAPITAL_INITIAL_DEFAUT = 10_000.0
 TAILLE_HORS_ECHANTILLON_DEFAUT = 30  # nb de bougies les plus récentes, réservées à D8
 

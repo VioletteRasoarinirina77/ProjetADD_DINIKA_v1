@@ -23,6 +23,7 @@ services:
     environment:
       - ENVIRONMENT=${ENVIRONMENT:-dev}   # dev = fixtures | pack = pack gelé ES v1.0 | prod = API Data
       - PISTE_DATA_API_URL=${PISTE_DATA_API_URL:-http://piste-data:8001}
+      - DINIKA_AUTORISER_SYNTHETIQUE=${DINIKA_AUTORISER_SYNTHETIQUE:-0}   # D-025 : 1 = sert aussi GOLD (synthétique)
     volumes:
       - ./logs:/app/logs   # journal d'audit consultable depuis l'hôte, pas perdu au redémarrage du conteneur
     networks:

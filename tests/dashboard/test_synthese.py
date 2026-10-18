@@ -104,9 +104,19 @@ def bougies_pack_es():
     return PackDataRepository(PACK).candles_validees("ES")
 
 
-def test_taille_nulle_es_10000_dollars_est_expliquee_avec_les_chiffres(bougies_pack_es):
+def test_par_defaut_es_utilise_le_capital_d012_et_recommande_au_moins_un_contrat(bougies_pack_es):
     synthese = construire_synthese_panneau_risque(
         "ES", bougies_pack_es, donnees_issues_du_pack=True, fenetre_max_bougies=300
+    )
+    assert synthese.signal.risque.capital_virtuel == 2_000_000.0
+    assert synthese.signal.risque.taille_position_recommandee >= 1
+    assert synthese.explication_taille_nulle is None
+
+
+def test_taille_nulle_es_10000_dollars_est_expliquee_avec_les_chiffres(bougies_pack_es):
+    synthese = construire_synthese_panneau_risque(
+        "ES", bougies_pack_es, donnees_issues_du_pack=True, capital_virtuel=10_000.0,
+        fenetre_max_bougies=300,
     )
     assert synthese.signal.risque.taille_position_recommandee == 0
     texte = synthese.explication_taille_nulle
@@ -131,7 +141,8 @@ def test_pas_d_explication_quand_au_moins_un_contrat_est_recommande(bougies_pack
 def test_le_capital_minimal_annonce_permet_bien_un_contrat(bougies_pack_es):
     """Cohérence chiffrée : au capital minimal annoncé, la taille recommandée passe à 1."""
     synthese = construire_synthese_panneau_risque(
-        "ES", bougies_pack_es, donnees_issues_du_pack=True, fenetre_max_bougies=300
+        "ES", bougies_pack_es, donnees_issues_du_pack=True, capital_virtuel=10_000.0,
+        fenetre_max_bougies=300,
     )
     rpc = synthese.signal.risque.risque_par_contrat
     capital_min = rpc / 0.01  # pourcentage_risque_par_trade d'ES dans config/instruments.py

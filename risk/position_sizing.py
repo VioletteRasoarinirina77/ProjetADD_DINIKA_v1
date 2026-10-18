@@ -7,10 +7,6 @@ from contracts.schemas import ParametresRisqueCalcules
 from risk.exposure import limiter_position_par_exposition
 from risk.stops import calculer_niveaux
 
-# Capital générique de repli (tests, fixtures) : le capital effectif d'un instrument est résolu par
-# config.instruments.resoudre_capital_virtuel() (D-012).
-CAPITAL_VIRTUEL_DEFAUT = 10_000.0
-
 
 def calculer_risque(
     prix_entree: float,

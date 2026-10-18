@@ -13,6 +13,7 @@ volontairement simple.
 """
 
 from __future__ import annotations
+
 import math
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,9 +21,10 @@ from pathlib import Path
 from backtest.walk_forward import walk_forward_backtest
 from config.instruments import resoudre_capital_virtuel
 from integration.pack_repository import PackDataRepository
+from integration.source_pack import PACK_DIR_DEFAUT
 
 RACINE = Path(__file__).parent.parent
-PACK_PAR_DEFAUT = RACINE / "fixtures" / "integration" / "pack_es_v1"
+PACK_PAR_DEFAUT = PACK_DIR_DEFAUT  # chemin défini une seule fois, dans integration/source_pack.py
 SORTIE_PAR_DEFAUT = RACINE / "docs" / "rapport_backtest_ES_v1.0.md"
 
 # (taille_train, taille_test) en nombre de bougies quotidiennes.
@@ -51,7 +53,7 @@ def generer_rapport(
         bougies = bougies[-dernieres_bougies:]
     capital_affiche = resoudre_capital_virtuel(instrument_id, capital_virtuel)
     annees = max((bougies[-1].timestamp - bougies[0].timestamp).days / 365.25, 1 / 365.25)
-    
+
     lignes = [
         f"# Rapport de backtest walk-forward — {instrument_id} (D3)",
         "",
@@ -66,7 +68,7 @@ def generer_rapport(
         "- Stratégie : achat au croisement haussier Close / SMA-20, entrée à l'Open de t+1, stop et "
         "take-profit par ATR, position longue unique, coût = `spread_points` de la config",
         "- Protocole : fenêtres glissantes [train][test] ; multiplicateur ATR calibré sur train "
-        "uniquement ; résultat issu des seules fenêtres test",
+        "uniquement ; résultat issu des seules fenêtres test, simulées d'un seul tenant (D-023)",
         "",
         "| Train | Test | Trades | Taux de réussite | Sharpe (annualisé √252) | Drawdown max (equity) |",
         "|---:|---:|---:|---:|---:|---:|",
@@ -90,8 +92,10 @@ def generer_rapport(
         "(D-009, tranché par l'encadreur).",
         "- Drawdown max : chute maximale de la courbe d'**equity en dollars** (capital réel, taille en "
         "contrats entiers, coûts de transaction), en proportion du sommet précédent (D-009).",
-        "- Position ouverte en fin de fenêtre : non comptée (D-007, à valider).",
-        
+        "- Fenêtres TEST simulées d'un seul tenant : une position ouverte continue sur la fenêtre suivante "
+        "avec ses stop et take-profit d'entrée ; seule une position encore ouverte en fin de données n'est "
+        "pas comptée (D-023 et D-007, à valider).",
+
         "- Signal d'entrée : calculé UNE fois sur la série continue puis transporté dans chaque fenêtre "
         "(D-016) ; aucun croisement fictif n'est créé à la première bougie d'une fenêtre train ou test.",
         "- Sortie au stop : au prix du stop, ou à l'Open de la bougie si elle ouvre déjà sous le stop (gap, "

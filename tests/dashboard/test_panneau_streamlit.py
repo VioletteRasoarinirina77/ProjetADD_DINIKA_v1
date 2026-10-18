@@ -28,9 +28,18 @@ def test_par_defaut_le_panneau_affiche_le_pack_reel_gele_pour_es(application):
     assert not any("SYNTHÉTIQUES" in i.value for i in application.info)
 
 
-def test_le_panneau_es_reel_explique_pourquoi_la_taille_est_zero(application):
-    """Avec 10 000 $ de capital, 1 contrat ES dépasse le risque autorisé : la taille est 0 et une
+def test_par_defaut_le_capital_propose_pour_es_est_celui_de_d012(application):
+    """Ouvert sans réglage, le panneau propose 2 000 000 $ pour ES : au moins un contrat, aucun « 0 »."""
+    assert application.number_input[0].value == 2_000_000.0
+    assert not any("0 contrat recommandé" in w.value for w in application.warning)
+
+
+def test_le_panneau_es_reel_explique_pourquoi_la_taille_est_zero():
+    """Avec 10 000 $ saisis, 1 contrat ES dépasse le risque autorisé : la taille est 0 et une
     alerte doit l'expliquer avec des chiffres plutôt que d'afficher un « 0 » sans contexte."""
+    application = AppTest.from_file(PANNEAU, default_timeout=120).run()
+    application.number_input[0].set_value(10_000.0).run()
+    assert not application.exception
     assert any("0 contrat recommandé" in w.value for w in application.warning)
 
 

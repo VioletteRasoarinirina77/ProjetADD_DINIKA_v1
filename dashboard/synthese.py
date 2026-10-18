@@ -19,7 +19,6 @@ from backtest.walk_forward import walk_forward_backtest
 from config.instruments import OrigineDonnees, obtenir_config
 from contracts.schemas import Bougie, ParametresRisqueCalcules, SignalQuantitatif
 from paper_trading.simulator import separer_validation_et_hors_echantillon
-from risk.position_sizing import CAPITAL_VIRTUEL_DEFAUT
 from services.quant_engine import calculer_signal_quantitatif
 
 # Bandeau exigé par la charte éthique du projet : affiché EN HAUT du panneau,
@@ -36,6 +35,9 @@ LIBELLE_ORIGINE = {
 
 SEUIL_SYNTHESE_SECONDES = 3.0  # critère CDC D7
 TAILLE_HORS_ECHANTILLON_PANNEAU = 60
+# D-011 : sur le pack réel (4453 bougies), le walk-forward complet dépasse le seuil CDC de 3 s ; la synthèse
+# (panneau D7, route /risque/alertes) travaille sur les dernières bougies. Valeur définie ici seulement.
+FENETRE_MAX_BOUGIES_PACK = 1000
 
 
 class SynthesePanneauRisque(BaseModel):
@@ -85,10 +87,12 @@ def construire_synthese_panneau_risque(
     bougies: list[Bougie],
     taille_hors_echantillon: int = TAILLE_HORS_ECHANTILLON_PANNEAU,
     donnees_issues_du_pack: bool = False,
-    capital_virtuel: float = CAPITAL_VIRTUEL_DEFAUT,
+    capital_virtuel: float | None = None,
     fenetre_max_bougies: int | None = None,
 ) -> SynthesePanneauRisque:
     """Calcule le signal (D2 + D4) et la validation walk-forward (D3).
+
+    `capital_virtuel` : None = capital de l'instrument résolu selon D-012 (2 000 000 $ pour ES).
 
     Le walk-forward n'utilise que la zone de validation : la zone
     hors-échantillon reste réservée à D8 (aucune fuite d'information).
@@ -111,9 +115,9 @@ def construire_synthese_panneau_risque(
         # de 3 s sur un long historique. Aucun trou n'est créé : c'est une coupe de la série.
         bougies = bougies[-fenetre_max_bougies:]
 
-    signal = calculer_signal_quantitatif(instrument_id, bougies, capital_virtuel)
     zone_validation, _ = separer_validation_et_hors_echantillon(bougies, taille_hors_echantillon)
     backtest = walk_forward_backtest(zone_validation, instrument_id, capital_virtuel=capital_virtuel)
+    signal = calculer_signal_quantitatif(instrument_id, bougies, capital_virtuel, validation=backtest)
 
     return SynthesePanneauRisque(
         instrument_id=instrument_id,

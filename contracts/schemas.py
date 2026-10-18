@@ -17,6 +17,7 @@ avant d'être considérés comme définitivement figés.
 """
 
 from datetime import UTC, datetime
+from enum import StrEnum
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -143,6 +144,17 @@ class ParametresRisqueCalcules(BaseModel):
     exposition_limitee: bool = False
 
 
+class ProtocoleValidation(BaseModel):
+    """Protocole d'où proviennent les métriques D3 : aucune métrique publiée sans son protocole."""
+
+    methode: str = "walk-forward glissant, calibration sur TRAIN, zone TEST continue (D-023)"
+    taille_train: int = Field(gt=0)
+    taille_test: int = Field(gt=0)
+    nb_fenetres: int = Field(ge=1)
+    debut_test: datetime
+    fin_test: datetime
+
+
 class ValidationBacktest(BaseModel):
     """Résumé de D3.
 
@@ -154,6 +166,45 @@ class ValidationBacktest(BaseModel):
     drawdown_max: float | None = None
     taux_reussite: float | None = None
     nb_trades: int | None = None
+    protocole: ProtocoleValidation | None = None
+
+
+class NiveauRisque(StrEnum):
+    """Catégorie de risque D4 transmise à la Piste IA (D-030)."""
+
+    FAIBLE = "faible"
+    MODERE = "modere"
+    ELEVE = "eleve"
+
+
+class EvaluationNiveauRisque(BaseModel):
+    """Justification chiffrée du niveau de risque (explicabilité exigée pour D6)."""
+
+    niveau: NiveauRisque
+    atr_pourcentage: float = Field(ge=0)  # ATR-14 en % du Close de la bougie évaluée
+    percentile_volatilite: float = Field(gt=0, le=1)  # rang de cette volatilité dans la fenêtre
+    fenetre_seances: int = Field(ge=2)
+
+
+class IndicateursHorodates(IndicateursTechniques):
+    """Valeurs D2 d'une bougie (route `GET /indicateurs/{instrument}`, offre §2.7)."""
+
+    timestamp: datetime
+
+
+class PositionRisque(BaseModel):
+    """Dimensionnement D4 de la dernière bougie (route `GET /risque/{instrument}/position`, offre §2.7)."""
+
+    instrument_id: str
+    timestamp: datetime
+    # Close de la bougie : estimation, l'entrée réelle aurait lieu à l'Open suivant.
+    prix_reference: float = Field(gt=0)
+    risque: ParametresRisqueCalcules
+    niveau_risque: NiveauRisque | None = None
+    evaluation_risque: EvaluationNiveauRisque | None = None
+
+
+VERSION_CONTRAT_SIGNAL = "1.1.0"
 
 
 class SignalQuantitatif(BaseModel):
@@ -162,7 +213,15 @@ class SignalQuantitatif(BaseModel):
     Le signal conserve la même clé d'identification que
     la bougie d'origine afin de permettre le rapprochement
     avec les pistes IA/Décision et Dashboard.
+
+    v1.1.0 (D-030, compatible avec v1.0 : champs ajoutés, tous facultatifs) :
+    - `signal_entree` (D3) : croisement haussier Close / SMA-20 sur cette bougie (achat envisagé à l'Open
+      suivant) ; None si la SMA n'est pas encore publiée ;
+    - `taux_reussite_historique` (D3 -> D6) : taux de réussite du walk-forward, protocole dans `validation` ;
+    - `niveau_risque` (D4 -> D6) et sa justification `evaluation_risque`.
     """
+
+    version_contrat: str = VERSION_CONTRAT_SIGNAL
 
     instrument_id: str
     source: str
@@ -172,6 +231,11 @@ class SignalQuantitatif(BaseModel):
     indicateurs: IndicateursTechniques
     risque: ParametresRisqueCalcules
     validation: ValidationBacktest | None = None
+
+    signal_entree: bool | None = None
+    taux_reussite_historique: float | None = Field(default=None, ge=0, le=1)
+    niveau_risque: NiveauRisque | None = None
+    evaluation_risque: EvaluationNiveauRisque | None = None
 
 
 if __name__ == "__main__":

@@ -17,11 +17,14 @@ l'ATR. L'amorçage peut différer légèrement de pandas-ta. Les valeurs
 convergent ensuite vers le calcul batch.
 """
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 from config.instruments import obtenir_config
 from contracts.schemas import Bougie, IndicateursTechniques
 from indicators.conventions import observations_requises, verifier_periodes_contrat
+from strategy.rules import close_au_dessus_sma
 
 
 class EtatIndicateurs(BaseModel):
@@ -29,6 +32,17 @@ class EtatIndicateurs(BaseModel):
 
     nb_bougies_vues: int = 0
     derniers_closes: list[float] = Field(default_factory=list)
+
+    # Garde-fous d'intégrité du flux : un état n'appartient qu'à UN instrument et n'avance que dans le
+    # temps. Une bougie rejouée, en retard ou d'un autre instrument fausserait toutes les moyennes.
+    instrument_id: str | None = None
+    dernier_timestamp: datetime | None = None
+
+    # Faits mémorisés pour le contrat « Signal quantitatif » v1.1 (D-030), à coût constant :
+    # - Close au-dessus de la SMA sur la dernière bougie (le croisement se lit entre deux états) ;
+    # - ATR / Close des dernières séances publiées (fenêtre du niveau de risque D4).
+    au_dessus_sma: bool = False
+    derniers_atr_pourcentage: list[float] = Field(default_factory=list)
 
     ema_20: float | None = None
 
@@ -84,7 +98,29 @@ def mettre_a_jour(
 
     Les périodes sont récupérées depuis la configuration de l'instrument
     indiqué dans bougie.instrument_id.
+
+    Lève ValueError si la bougie n'est pas strictement postérieure à la dernière bougie vue
+    (doublon, retard, désordre) ou si elle appartient à un autre instrument que l'état : l'état
+    n'est alors pas modifié. Une correction de bougie passée exige de rechauffer l'état depuis
+    l'historique corrigé, jamais une réinjection.
     """
+    # ------------------------------------------------------------------
+    # 0. Intégrité du flux (avant tout calcul)
+    # ------------------------------------------------------------------
+
+    if etat.instrument_id is not None and bougie.instrument_id != etat.instrument_id:
+        raise ValueError(
+            f"Bougie {bougie.instrument_id} refusée : l'état incrémental appartient à "
+            f"{etat.instrument_id}."
+        )
+
+    if etat.dernier_timestamp is not None and bougie.timestamp <= etat.dernier_timestamp:
+        raise ValueError(
+            f"Bougie {bougie.instrument_id} du {bougie.timestamp.isoformat()} refusée : elle n'est pas "
+            f"postérieure à la dernière bougie traitée ({etat.dernier_timestamp.isoformat()}). "
+            "Doublon ou bougie en retard : l'état incrémental n'est pas modifié."
+        )
+
     # ------------------------------------------------------------------
     # 1. Récupération de la configuration de l'instrument
     # ------------------------------------------------------------------
@@ -96,6 +132,8 @@ def mettre_a_jour(
 
     nouvel_etat = etat.model_copy(deep=True)
     nouvel_etat.nb_bougies_vues += 1
+    nouvel_etat.instrument_id = bougie.instrument_id
+    nouvel_etat.dernier_timestamp = bougie.timestamp
 
     # ------------------------------------------------------------------
     # 2. SMA
@@ -243,6 +281,12 @@ def mettre_a_jour(
     # ------------------------------------------------------------------
 
     nouvel_etat.close_precedent = bougie.close
+    nouvel_etat.au_dessus_sma = close_au_dessus_sma(bougie.close, sma)
+    if atr is not None:
+        nouvel_etat.derniers_atr_pourcentage = [
+            *etat.derniers_atr_pourcentage,
+            atr / bougie.close,
+        ][-config.signal.fenetre_percentile_volatilite:]
 
     # ------------------------------------------------------------------
     # 8. Construction du contrat D2

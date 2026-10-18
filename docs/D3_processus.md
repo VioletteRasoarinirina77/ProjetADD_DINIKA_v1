@@ -151,8 +151,10 @@ fenêtre retient k = 1,5. Le choix change d'une fenêtre à l'autre : la calibra
 2. **D4 à l'entrée** : `calculer_risque()` donne, **une seule fois**, le stop-loss (`entrée − k × ATR`), le take-profit
    (`entrée + 2 × k × ATR`) et la taille (nombre **entier** de contrats, selon 1 % du capital courant).
 3. **Position longue uniquement, une seule à la fois.**
-4. **La bougie d'entrée n'est pas testée pour une sortie** : on ne sait pas, avec des données OHLC, si le plus haut
-   ou le plus bas est arrivé en premier. La vérification commence à la bougie suivante.
+4. **La bougie d'entrée est testée comme les autres** (décision D-020) : une bougie quotidienne peut toucher le stop
+   ou le take-profit le jour même de l'entrée (`sortie_ts == entree_ts`). Le stop et le take-profit étant calculés
+   depuis l'Open d'entrée, cet Open ne peut pas être déjà au-delà du stop : le gap à l'ouverture ne concerne que les
+   bougies suivantes. Si stop et take-profit sont touchés sur la même bougie, le stop est retenu.
 5. **Sortie** : stop touché (`low ≤ stop`) ou take-profit touché (`high ≥ take-profit`). **Si les deux sont touchés
    sur la même bougie, le stop est retenu** (hypothèse prudente).
 6. **Gap** : si la bougie ouvre déjà **sous le stop**, la sortie se fait à l'**Open** (le prix du stop n'a jamais été
@@ -160,7 +162,10 @@ fenêtre retient k = 1,5. Le choix change d'une fenêtre à l'autre : la calibra
    comptabilise aucun gain de gap (décision D-017).
 7. **Coût** : `pnl_points = prix_sortie − prix_entrée − spread` (0,5 point pour ES, appliqué une fois, à la sortie) ;
    `pnl_dollars = pnl_points × 50 × taille`.
-8. **Position encore ouverte à la fin de la fenêtre** : non comptée (décision D-007, à valider par l'encadreur).
+8. **Frontière entre deux fenêtres TEST** : la zone TEST est simulée d'un seul tenant (D-023, à valider par
+   l'encadreur). Une position ouverte continue sur la fenêtre suivante avec ses stop et take-profit d'entrée ; le
+   multiplicateur recalibré ne s'applique qu'aux nouvelles entrées. Seule une position encore ouverte à la toute
+   fin des données n'est pas comptée (D-007).
 
 *Exemple réel — le premier trade du backtest 250/60 :*
 
@@ -170,11 +175,14 @@ taille 15 contrats                      pnl_points = 1331.10 − 1280.83 − 0.5
 pnl_dollars = 49.77 × 50 × 15 = +37 330 $
 ```
 
-Sur la totalité : **82 trades** (28 gagnants), taille de 1 à 25 contrats (moyenne 7,8), 18 fenêtres de test sans
-aucun trade, 3 trades au maximum par fenêtre.
+Sur la totalité : **90 trades** (40 gagnants), taille de 1 à 25 contrats (moyenne 7,7), 17 fenêtres de test sans
+aucune entrée, 4 entrées au maximum par fenêtre, **36 trades qui franchissent une frontière de fenêtre** (D-023) et
+**3 trades clôturés le jour même de leur entrée** (D-020). Une position (entrée le 2026-08-03) reste ouverte en fin
+de données et n'est pas comptée (D-007).
 
 **Tests :** `pytest tests/backtest/test_signaux_continus.py --no-cov -q` → 11 passed (inclut les 4 cas de gap/stop/take-profit) ;
-`pytest tests/backtest/test_simulateur_perf.py --no-cov -q` → **4 passed**
+`pytest tests/backtest/test_simulateur_perf.py --no-cov -q` → **4 passed** ;
+`pytest tests/backtest/test_bougie_entree.py --no-cov -q` → **14 passed**
 
 ### Étape 6 — Courbe d'equity
 
@@ -188,9 +196,10 @@ aucun trade, 3 trades au maximum par fenêtre.
 equity(t) = capital de départ + PnL des trades clôturés + PnL latent de la position ouverte (valorisée au Close de t)
 ```
 
-Le capital réalisé à la fin d'une fenêtre **se reporte** à la suivante : la courbe est continue.
+La courbe est calculée **une seule fois sur toute la zone TEST** (D-023) : elle est continue, et une position qui
+franchit une frontière de fenêtre est valorisée normalement.
 
-*Exemple réel, 250/60 :* courbe de 4201 valeurs (1 + 70 × 60), de 2 000 000 $ à **2 005 113 $** (+0,26 %).
+*Exemple réel, 250/60 :* courbe de 4201 valeurs (1 + 70 × 60), de 2 000 000 $ à **environ 2 540 600 $** (+27,0 %).
 
 **Tests :** `pytest tests/backtest/test_equity.py --no-cov -q` → **3 passed**
 
@@ -218,13 +227,14 @@ drawdown valent 0, et le panneau D7 l'explique.
 
 | Train / Test | Fenêtres | Trades | Taux de réussite | Sharpe (√252) | Drawdown max |
 |---:|---:|---:|---:|---:|---:|
-| 60 / 20 | 219 | 67 | 13,4 % | −1,188 | 33,7 % |
-| **250 / 60** | **70** | **82** | **34,1 %** | **0,019** | **17,8 %** |
-| 500 / 120 | 32 | 86 | 36,0 % | 0,098 | 12,9 % |
+| 60 / 20 | 219 | 103 | 42,7 % | 0,441 | 8,5 % |
+| **250 / 60** | **70** | **90** | **44,4 %** | **0,533** | **6,0 %** |
+| 500 / 120 | 32 | 85 | 44,7 % | 0,536 | 6,9 % |
 
-**Lecture honnête.** Cette stratégie de référence n'est pas rentable, et le projet ne promet aucun gain. Sur 14,5 ans,
-l'erreur-type du Sharpe annuel est d'environ 0,26 : **tous ces Sharpe sont indiscernables de zéro**. Ces résultats
-valident l'**outillage** et le **protocole hors-échantillon**, pas une stratégie.
+**Lecture honnête.** Le projet ne promet aucun gain. Sur 14,5 ans, l'erreur-type du Sharpe annuel est d'environ
+0,26 : un Sharpe de 0,53 en représente environ **deux**, pour **une seule règle et un seul instrument**, sur des prix
+ajustés (D-018) et avec des coûts simplifiés. Ce n'est pas une preuve de rentabilité future. Ces résultats valident
+l'**outillage** et le **protocole hors-échantillon**, pas une stratégie.
 
 **Test de référence (valeurs exactes sur le PACK réel) :** `pytest tests/backtest/test_reference_pack_es.py --no-cov -q` → **1 passed**
 
@@ -244,6 +254,8 @@ ValidationBacktest ─┬─► API  GET /backtest/{instrument}
 |---|---|---|
 | **D-016** Signal sur la série continue | 47 fenêtres de test sur 70 commençaient par un faux croisement | 250/60 : 106 → 83 trades, Sharpe 0,186 → 0,002 |
 | **D-017** Sortie au gap | un stop touché sortait toujours au prix du stop, même si la bougie ouvrait en dessous | 250/60 : 83 → 82 trades, Sharpe 0,002 → 0,019 |
+| **D-020** Bougie d'entrée testée | un stop ou un take-profit touché le jour de l'entrée n'était détecté qu'à t+2 (biais favorable) | 250/60 : 82 → 82 trades, Sharpe 0,019 → 0,022 ; 500/120 : 86 → 81 trades, Sharpe 0,098 → 0,045 |
+| **D-023** Positions continues entre fenêtres TEST (à valider) | chaque fenêtre TEST était simulée isolément : une position ouverte à sa dernière bougie disparaissait (42 en 250/60, dont 39 gagnantes à cet instant) | 250/60 : 82 → 90 trades, réussite 34,1 % → 44,4 %, Sharpe 0,022 → 0,533, drawdown 17,7 % → 6,0 % |
 | **D-019** Performance | `df.iloc[i]` coûtait 94 % du temps d'un backtest | synthèse D7 de 0,94 s à 0,11 s, **résultats strictement identiques** (2 570 comparaisons, 0 différence) |
 
 Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouveaux sont plus honnêtes.
@@ -277,9 +289,11 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 | 7 | Séparation validation / hors-échantillon (D8) | `pytest tests/backtest/test_hors_echantillon.py --no-cov -q` | 10 passed |
 | 8 | Organisation des modules (réexports) | `pytest tests/backtest/test_reexports.py --no-cov -q` | 4 passed |
 | 9 | Version rapide identique à la version de référence | `pytest tests/backtest/test_simulateur_perf.py --no-cov -q` | 4 passed |
-| 10 | **Valeurs de référence sur le PACK réel** (82 trades, Sharpe 0,019…) | `pytest tests/backtest/test_reference_pack_es.py --no-cov -q` | 1 passed |
+| 10 | **Valeurs de référence sur le PACK réel** (90 trades, Sharpe 0,533…) | `pytest tests/backtest/test_reference_pack_es.py --no-cov -q` | 1 passed |
 | 11 | Rapport reproductible | `pytest tests/scripts/test_generer_rapport_backtest.py --no-cov -q` | 7 passed |
-| 12 | **Tout D3 d'un coup** | `pytest tests/backtest --no-cov -q` | **62 passed** |
+| 12 | **Bougie d'entrée (D-020)** : stop / take-profit le jour de l'entrée, gaps, priorité au stop | `pytest tests/backtest/test_bougie_entree.py --no-cov -q` | 14 passed |
+| 13 | **Continuité entre fenêtres TEST (D-023)** | `pytest tests/backtest/test_continuite_fenetres.py --no-cov -q` | 6 passed |
+| 14 | **Tout D3 d'un coup** | `pytest tests/backtest --no-cov -q` | **81 passed** |
 
 **Commandes ciblées utiles en démonstration :**
 
@@ -293,7 +307,7 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 | Régénérer le rapport de backtest | `python -m scripts.generer_rapport_backtest` |
 | Voir le nom de tous les tests D3 | `pytest tests/backtest --no-cov -v` |
 | Style du code D3 | `ruff check backtest strategy tests/backtest scripts` (« All checks passed! ») |
-| Suite complète avec couverture | `pytest` (346 passed, couverture 99,38 %) |
+| Suite complète avec couverture | `pytest` (360 passed, couverture d'environ 99 %) |
 | Couverture de D2/D3 seuls | `pytest tests/indicators tests/backtest tests/strategy --cov-fail-under=0` |
 
 ---
@@ -304,7 +318,7 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 |---|---|---|
 | Protocole hors-échantillon | calibration sur train, résultat sur test uniquement ; D8 sépare validation et hors-échantillon | `pytest tests/backtest/test_calibration.py tests/backtest/test_hors_echantillon.py --no-cov -q` |
 | Déterministe | `test_walk_forward_backtest_est_deterministe` | `pytest tests/backtest/test_walk_forward.py --no-cov -q` |
-| Métriques honnêtes | valeurs vérifiées à la main ; signal sans faux croisement ; sortie au gap | `pytest tests/backtest/test_metrics.py tests/backtest/test_signaux_continus.py --no-cov -q` |
+| Métriques honnêtes | valeurs vérifiées à la main ; signal sans faux croisement ; sortie au gap ; bougie d'entrée testée | `pytest tests/backtest/test_metrics.py tests/backtest/test_signaux_continus.py tests/backtest/test_bougie_entree.py --no-cov -q` |
 | Rapport reproductible | `test_le_rapport_est_reproductible_hors_date_de_generation` | `pytest tests/scripts/test_generer_rapport_backtest.py --no-cov -q` |
 | Résultats vérifiés sur la donnée réelle | `test_walk_forward_250_60_sur_le_pack_es_reproduit_les_valeurs_de_reference` | `pytest tests/backtest/test_reference_pack_es.py --no-cov -q` |
 
@@ -313,8 +327,9 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 ## 8. Questions probables du jury
 
 **Votre stratégie n'est pas rentable : à quoi sert ce travail ?**
-À valider un **protocole**, pas une stratégie. Le Sharpe de 0,019 est indiscernable de zéro (erreur-type d'environ
-0,26) et nous l'affirmons. Un protocole honnête doit être capable de dire « pas d'avantage statistique ».
+À valider un **protocole**, pas une stratégie. Le Sharpe de 0,533 représente environ deux erreurs-types (≈ 0,26) :
+c'est un indice, pas une preuve, pour une seule règle sur un seul instrument. Un protocole honnête doit être capable
+de dire « pas d'avantage statistique démontré », et aucun résultat passé ne garantit un gain futur.
 
 **Comment garantissez-vous l'absence de fuite d'information du futur ?**
 Le signal en t n'utilise que des données jusqu'à t (testé). L'entrée se fait à l'Open de t+1. La calibration n'utilise
@@ -322,27 +337,44 @@ que le train. Les fenêtres de test sont disjointes.
 
 **Qu'avez-vous corrigé, et pourquoi les résultats ont-ils changé ?**
 Un défaut aux bords des fenêtres créait des croisements fictifs : 47 fenêtres de test sur 70 en 250/60. Le corriger
-a fait passer le Sharpe de 0,186 à 0,002 ; la sortie au gap l'a ramené à 0,019. Les anciens chiffres étaient en
-partie des artefacts.
+a fait passer le Sharpe de 0,186 à 0,002 ; la sortie au gap l'a ramené à 0,019 ; le test de la bougie d'entrée (D-020)
+le porte à 0,022. Enfin, simuler la zone TEST d'un seul tenant (D-023) le porte à 0,533 : 42 positions, surtout
+gagnantes, disparaissaient en fin de fenêtre. Les anciens chiffres étaient en partie des artefacts, dans les deux sens.
 
 **Pourquoi un Sharpe annualisé par √252 alors que le PACK contient aussi les dimanches ?**
 C'est une convention figée (D-009). Avec environ 307 bougies par an, √252 sous-estime légèrement le Sharpe (facteur
 d'environ 1,10) ; ce choix prudent est assumé.
 
 **Que devient une position ouverte à la fin d'une fenêtre ?**
-Elle n'est pas comptée (D-007), ni dans les trades ni dans la courbe. C'est un point ouvert soumis à l'encadreur.
-L'alternative serait de la clôturer au dernier Close.
+Elle continue sur la fenêtre suivante avec ses stop et take-profit d'entrée (D-023, à valider par l'encadreur) :
+c'est ce qui se passerait en réel, où l'on recalibre un paramètre sans fermer les positions en cours. Les
+alternatives étaient de la clôturer au dernier Close (sortie artificielle) ou de l'ignorer, ce qui biaisait le
+résultat. Seule la position encore ouverte en fin de données n'est pas comptée (D-007).
 
-**Pourquoi la configuration 60/20 donne-t-elle de mauvais résultats ?**
-Un train de 60 bougies contient très peu de trades : la calibration travaille sur du bruit. La configuration de
-référence est 250/60.
+**Pourquoi la configuration 60/20 était-elle si mauvaise avant D-023 ?**
+Avec des fenêtres TEST de 20 bougies, la plupart des positions n'avaient pas le temps de se dénouer : 109 étaient
+ignorées pour 68 comptées. Depuis D-023, 60/20 donne des résultats proches des autres configurations. Un train de
+60 bougies reste court pour calibrer : la configuration de référence est 250/60.
+
+**Le risque de 1 % par trade est-il respecté ?**
+Oui, sur les données mesurées. Le dimensionnement vise 1 % du **capital courant** (D-021). Sur le PACK (79 trades,
+k = 2,5), la pire perte représente 1,02 % du capital courant (1,00 % avant coût de transaction) et aucune sortie
+sous le stop n'a été observée. Un gap à l'ouverture resterait possible avec d'autres paramètres : le simulateur le
+traite en sortant à l'Open (D-017), et la perte n'est alors pas bornée par la taille de la position.
 
 ---
 
 ## 9. Limites et points ouverts
 
-- **Position ouverte en fin de fenêtre** ignorée (D-007) : à valider.
+- **Positions continues entre fenêtres TEST** (D-023) : choix à valider par l'encadreur ; la position encore
+  ouverte en fin de données n'est pas comptée (D-007). La calibration simule toujours chaque train isolément.
 - **Coûts simplifiés** : spread fixe de 0,5 point, sans commission ni glissement autre que le gap sous le stop.
+- **Risque par trade** (D-021) : le dimensionnement vise 1 % du capital courant ; mesuré sur le PACK (k = 2,5), la
+  pire perte est de 1,02 % du capital courant. Un gap à l'ouverture reste possible avec d'autres paramètres.
+  Le coupe-circuit de perte maximale globale (D-028) et le plafond d'exposition notionnelle par trade existent
+  mais sont désactivés par défaut : leurs valeurs sont à fixer par l'encadreur.
+- **Prix non alignés sur le tick** : la série continue étant ajustée par ratio, seuls 76 prix sur 4 453 sont des
+  multiples de 0,25 ; les stops ne sont donc pas arrondis au tick (D-021).
 - **Prix ajustés par ratio** (D-018) : série continue dont les anciens prix sont multipliés par un facteur de 0,87 à
   1,01. Les PnL en dollars des années anciennes sont exprimés en points ajustés (sous-estimés jusqu'à environ 13 %
   en 2012). Le niveau des prix passés dépend aussi de rolls ultérieurs : effet attendu faible sur un croisement
@@ -350,4 +382,5 @@ référence est 250/60.
 - **Stratégie unique, longue seulement** : pas de modèle prédictif ni de score de confiance dans le périmètre actuel
   (question posée à l'encadreur).
 - **D8 sur un seul instrument** : le CDC en demande deux ; le PACK ES seul ne le permet pas.
-- **`paper_trading/portfolio.py`** conserve l'ancienne règle de sortie (au prix du stop) : à aligner à l'étape D8.
+- **`paper_trading/portfolio.py`** est aligné sur D3 (D-017, D-020, D-022) : pour un seul instrument, il reproduit
+  exactement les trades de `simuler_trades`, ce que démontre un test d'équivalence sur le PACK ES.

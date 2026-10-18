@@ -30,14 +30,19 @@ def _simuler_trades_reference(df, instrument_id, capital, k):
     for i in range(len(df) - 1):
         ligne, suivante = df.iloc[i], df.iloc[i + 1]
         if position is None:
+            # Pas de position ouverte : on cherche un signal d'entrée sur la bougie i.
             if bool(ligne["signal_entree"]) and not pd.isna(ligne["atr_14"]):
-                prix = float(suivante["open"])
+                prix = float(suivante["open"])  # entrée à l'Open de la bougie suivante (i + 1)
                 risque = calculer_risque(
                     prix, float(ligne["atr_14"]), instrument_id, capital_courant,
                     multiplicateur_atr_stop_override=k,
                 )
                 position = (prix, df.index[i + 1], risque.stop_loss, risque.take_profit,
                             risque.taille_position_recommandee)
+            # D-020 : on ne fait plus `continue` ici. La bougie d'entrée (i + 1) est testée
+            # immédiatement contre le stop et le take-profit, comme dans simulator.py.
+        if position is None:
+            # Toujours aucune position (pas de signal) : on passe à la bougie suivante.
             continue
         prix, entree_ts, stop, objectif, taille = position
         touche_stop, touche_tp = suivante["low"] <= stop, suivante["high"] >= objectif
