@@ -25,6 +25,7 @@ Lancer avec :
 
 import json
 import sys
+import time
 from pathlib import Path
 
 # streamlit run n'ajoute au chemin Python QUE le dossier du script (dashboard/),
@@ -33,6 +34,7 @@ from pathlib import Path
 # Python ne sait pas ou trouver le dossier backtest/ (un niveau au-dessus).
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -40,11 +42,16 @@ from config.instruments import (
     INSTRUMENTS,
     OrigineDonnees,
     instruments_avec_donnees_reelles,
+    obtenir_config,
     resoudre_capital_virtuel,
 )
-from contracts.schemas import Bougie
+from contracts.schemas import Bougie, NiveauRisque
 from dashboard.alertes import NiveauAlerte, generer_alertes
-from dashboard.synthese import FENETRE_MAX_BOUGIES_PACK, construire_synthese_panneau_risque
+from dashboard.synthese import (
+    FENETRE_MAX_BOUGIES_PACK,
+    SynthesePanneauRisque,
+    construire_synthese_panneau_risque,
+)
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
 from integration import source_pack
 from paper_trading.portfolio import simuler_portefeuille
@@ -63,6 +70,70 @@ FIXTURES_PAR_INSTRUMENT = {
     "ES": "backtest/bougies_es_300h.json",
 }
 
+LIBELLE_NIVEAU_RISQUE = {
+    NiveauRisque.FAIBLE: "Faible",
+    NiveauRisque.MODERE: "Modéré",
+    NiveauRisque.ELEVE: "Élevé",
+}
+
+# Palette catégorielle validée (contraste et daltonisme) ; ordre fixe, une couleur par série.
+SERIES_PRIX = {
+    "close": ("Close", "#2a78d6"),
+    "sma_20": ("SMA 20", "#eb6834"),
+    "ema_20": ("EMA 20", "#1baf7a"),
+}
+COULEUR_CAPITAL = "#2a78d6"
+
+
+def graphique_prix(df: pd.DataFrame) -> alt.Chart:
+    """Prix et moyennes mobiles, axe vertical ajusté aux valeurs (un axe partant de 0 écrase la courbe)."""
+    long = (
+        df[list(SERIES_PRIX)]
+        .rename(columns={col: libelle for col, (libelle, _) in SERIES_PRIX.items()})
+        .rename_axis("Date")
+        .reset_index()
+        .melt(id_vars="Date", var_name="Série", value_name="Prix")
+        .dropna()  # période de chauffe des moyennes : rien n'est tracé, rien n'est inventé
+    )
+    libelles = [libelle for libelle, _ in SERIES_PRIX.values()]
+    couleurs = [couleur for _, couleur in SERIES_PRIX.values()]
+    return (
+        alt.Chart(long)
+        .mark_line(strokeWidth=2)
+        .encode(
+            x=alt.X("Date:T", title=None, axis=alt.Axis(format="%m/%Y")),
+            y=alt.Y("Prix:Q", title="Prix", scale=alt.Scale(zero=False)),
+            color=alt.Color(
+                "Série:N",
+                scale=alt.Scale(domain=libelles, range=couleurs),
+                legend=alt.Legend(orient="bottom", title=None),
+            ),
+            tooltip=[
+                alt.Tooltip("Date:T", format="%d/%m/%Y"),
+                "Série:N",
+                alt.Tooltip("Prix:Q", format=",.2f"),
+            ],
+        )
+    )
+
+
+def graphique_capital(points: list[tuple], titre_x: str) -> alt.Chart:
+    """Courbe de capital datée ; axe vertical ajusté aux valeurs, un point par trade."""
+    donnees = pd.DataFrame(points, columns=["Date", "Capital ($)"])
+    return (
+        alt.Chart(donnees)
+        .mark_line(
+            strokeWidth=2, color=COULEUR_CAPITAL, point=alt.OverlayMarkDef(size=60, color=COULEUR_CAPITAL)
+        )
+        .encode(
+            x=alt.X("Date:T", title=titre_x, axis=alt.Axis(format="%d/%m/%Y", tickCount="day")),
+            y=alt.Y("Capital ($):Q", scale=alt.Scale(zero=False)),
+            tooltip=[
+                alt.Tooltip("Date:T", format="%d/%m/%Y %H:%M"),
+                alt.Tooltip("Capital ($):Q", format=",.2f"),
+            ],
+        )
+    )
 
 
 def charger_bougies(instrument_id: str) -> list[Bougie]:
@@ -76,6 +147,37 @@ def charger_bougies(instrument_id: str) -> list[Bougie]:
 def charger_bougies_pack(instrument_id: str) -> list[Bougie]:
     """Charge le pack gelé : le SHA-256 est vérifié AVANT tout calcul (ErreurIntegritePack sinon)."""
     return source_pack.charger_bougies_pack(instrument_id)  # source unique (DINIKA_PACK_DIR)
+
+
+@st.cache_data(show_spinner="Calcul de la synthèse (D2, D3, D4)…", max_entries=32)
+def _synthese_en_cache(
+    instrument_id: str,
+    empreinte_bougies: tuple,
+    donnees_issues_du_pack: bool,
+    capital_virtuel: float | None,
+    fenetre_max_bougies: int | None,
+    _bougies: list[Bougie],
+) -> SynthesePanneauRisque:
+    """Synthèse mise en cache : Streamlit réexécute tout le script à chaque action de l'utilisateur.
+
+    `_bougies` (préfixe « _ ») n'est pas haché ; la clé du cache est `empreinte_bougies`, qui change
+    dès que la série change (nombre de bougies, premier et dernier horodatage, dernier Close).
+    """
+    return construire_synthese_panneau_risque(
+        instrument_id,
+        _bougies,
+        donnees_issues_du_pack=donnees_issues_du_pack,
+        capital_virtuel=capital_virtuel,
+        fenetre_max_bougies=fenetre_max_bougies,
+    )
+
+
+def empreinte(bougies: list[Bougie]) -> tuple:
+    """Clé de cache d'une série de bougies (voir `_synthese_en_cache`)."""
+    if not bougies:
+        return (0,)
+    premiere, derniere = bougies[0], bougies[-1]
+    return (len(bougies), premiere.timestamp.isoformat(), derniere.timestamp.isoformat(), derniere.close)
 
 
 # =============================================================================
@@ -99,13 +201,16 @@ def afficher_panneau_risque_quant(
     Les calculs vivent dans dashboard/synthese.py (testé, critère < 3 s) ;
     cette fonction ne fait qu'afficher.
     """
-    synthese = construire_synthese_panneau_risque(
+    debut = time.perf_counter()
+    synthese = _synthese_en_cache(
         instrument_id,
+        empreinte(bougies),
+        donnees_issues_du_pack,
+        capital_virtuel,
+        fenetre_max_bougies,
         bougies,
-        donnees_issues_du_pack=donnees_issues_du_pack,
-        capital_virtuel=capital_virtuel,
-        fenetre_max_bougies=fenetre_max_bougies,
     )
+    duree_obtention = time.perf_counter() - debut
     if fenetre_max_bougies is not None:
         bougies = bougies[-fenetre_max_bougies:]
     signal = synthese.signal
@@ -135,7 +240,7 @@ def afficher_panneau_risque_quant(
     col_graphiques, col_signal = st.columns([2, 1])
     with col_graphiques:
         st.caption("Prix et moyennes mobiles")
-        st.line_chart(df[["close", "sma_20", "ema_20"]])
+        st.altair_chart(graphique_prix(df), use_container_width=True)
         st.caption("RSI (14)")
         st.line_chart(df[["rsi_14"]])
 
@@ -149,6 +254,29 @@ def afficher_panneau_risque_quant(
         st.metric("Taille de position", signal.risque.taille_position_recommandee)
         if synthese.explication_taille_nulle:
             st.caption("Voir l'alerte ci-dessus pour le détail du calcul.")
+        # Champs du contrat « Signal quantitatif » v1.1 (D-030), calculés par le même moteur que l'API.
+        entree = signal.signal_entree
+        st.metric(
+            "Signal d'entrée",
+            "N/A" if entree is None else ("Oui" if entree else "Non"),
+            help="Oui = le Close vient de repasser au-dessus de la SMA-20 sur la dernière bougie.",
+        )
+        evaluation = signal.evaluation_risque
+        seuils = obtenir_config(instrument_id).signal
+        st.metric(
+            "Niveau de risque",
+            LIBELLE_NIVEAU_RISQUE[signal.niveau_risque] if signal.niveau_risque is not None else "N/A",
+            help=(
+                None
+                if evaluation is None
+                else (
+                    f"ATR-14 = {evaluation.atr_pourcentage:.2f} % du prix ; plus élevé que "
+                    f"{evaluation.percentile_volatilite:.0%} des {evaluation.fenetre_seances} dernières "
+                    f"séances. Faible sous le percentile {seuils.seuil_risque_faible:.0%}, élevé au-dessus "
+                    f"du percentile {seuils.seuil_risque_eleve:.0%} (D-030)."
+                )
+            ),
+        )
 
     st.caption("Validation walk-forward (D3) — sur la zone de validation uniquement")
     c1, c2, c3, c4 = st.columns(4)
@@ -157,8 +285,8 @@ def afficher_panneau_risque_quant(
         "Drawdown max",
         f"{synthese.drawdown_max:.1%}" if synthese.drawdown_max is not None else "N/A",
         help=(
-            "Chute maximale de la courbe de capital normalisée (100 % investi à chaque trade, "
-            "sans levier), en proportion du sommet précédent. Ratio sans unité, hors capital virtuel."
+            "Chute maximale de la courbe de capital en dollars (taille en contrats entiers fixée par D4), "
+            "en proportion du sommet précédent (D-009)."
         ),
     )
     c3.metric(
@@ -166,7 +294,10 @@ def afficher_panneau_risque_quant(
         f"{synthese.taux_reussite:.0%}" if synthese.taux_reussite is not None else "N/A",
     )
     c4.metric("Nb trades", synthese.nb_trades)
-    st.caption(f"Synthèse calculée en {synthese.duree_calcul_secondes:.2f} s (critère CDC : < 3 s)")
+    st.caption(
+        f"Synthèse affichée en {duree_obtention:.2f} s (calcul initial : "
+        f"{synthese.duree_calcul_secondes:.2f} s, puis mise en cache ; critère CDC : < 3 s)"
+    )
 
 
 # =============================================================================
@@ -176,7 +307,7 @@ def afficher_panneau_risque_quant(
 # l'assemblage réel avec les 2 autres pistes.
 # =============================================================================
 st.set_page_config(page_title="DINIKA — Panneau Quant", layout="wide")
-st.title("Piste Quantitatif — démonstration (D2, D3, D4, D7, D8)")
+st.title("Piste Quantitative — démonstration (D2, D3, D4, D7, D8)")
 st.caption(
     "La section 'Panneau Risque' ci-dessous est la fonction réutilisable prête pour "
     "l'assemblage final. Le reste (D8, portefeuille) est une démonstration du travail "
@@ -228,15 +359,23 @@ st.caption(
     f"Zone hors-échantillon : à partir du {resultat_pt.debut_zone_hors_echantillon} "
     "— données jamais vues par le backtest walk-forward ci-dessus."
 )
-st.line_chart(pd.Series(resultat_pt.courbe_capital, name="Capital virtuel ($)"))
-
-variation = resultat_pt.capital_final - resultat_pt.capital_initial
-st.metric("Capital final", f"${resultat_pt.capital_final:,.2f}", delta=f"{variation:+,.2f} $")
-
 if resultat_pt.journal:
+    debut_pt = min(t.entree_ts for t in resultat_pt.journal)
+    points_pt = [(debut_pt, resultat_pt.capital_initial)] + [
+        (t.sortie_ts, t.capital_apres) for t in resultat_pt.journal
+    ]
+    st.altair_chart(graphique_capital(points_pt, "Date de sortie des trades"), use_container_width=True)
+    variation = resultat_pt.capital_final - resultat_pt.capital_initial
+    st.metric("Capital final", f"${resultat_pt.capital_final:,.2f}", delta=f"{variation:+,.2f} $")
     st.dataframe(pd.DataFrame([t.model_dump() for t in resultat_pt.journal]))
 else:
-    st.info("Aucun trade complet sur cet historique — normal avec peu de données ou un stop large.")
+    # Une courbe plate sur un seul point n'apprend rien : on dit explicitement ce qui s'est passé.
+    st.info(
+        "Aucun trade complet sur les 60 dernières bougies (zone hors-échantillon) : aucune entrée n'a été "
+        "suivie d'une sortie par stop-loss ou take-profit sur cette période. Le capital virtuel reste à "
+        f"{resultat_pt.capital_initial:,.0f} $. Ce résultat est normal sur une période courte ; il ne "
+        "constitue ni un gain ni une perte."
+    )
 
 st.divider()
 st.subheader("Démonstration — Vue portefeuille (D4/D7, travail commun)")
@@ -259,7 +398,15 @@ cp1.metric("Capital final (portefeuille)", f"${resultat_portefeuille.capital_fin
 cp2.metric("Trades exécutés", len(resultat_portefeuille.trades))
 cp3.metric("Trades rejetés (plafond)", len(resultat_portefeuille.trades_rejetes))
 
-st.line_chart(pd.Series(resultat_portefeuille.courbe_capital, name="Capital du portefeuille ($)"))
+if resultat_portefeuille.trades:
+    # courbe_capital[0] = capital de départ, puis un point par trade fermé, dans l'ordre chronologique.
+    debut_portefeuille = min(t.entree_ts for t in resultat_portefeuille.trades)
+    points_capital = [(debut_portefeuille, resultat_portefeuille.capital_initial)] + [
+        (t.sortie_ts, t.capital_apres) for t in resultat_portefeuille.trades
+    ]
+    st.altair_chart(
+        graphique_capital(points_capital, "Date de sortie des trades"), use_container_width=True
+    )
 
 if resultat_portefeuille.trades_rejetes:
     st.caption("Trades refusés car ils auraient dépassé le plafond d'exposition :")

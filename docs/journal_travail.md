@@ -37,7 +37,7 @@ Aucun commit, push ni merge n'a été effectué pendant ces événements.
 | Décision / validation | Option « continuité » choisie par M. V. RASOARINIRINA parmi 3 ; **validation de l'encadreur : à obtenir** (les chiffres de référence changent) |
 | Commandes | `pytest --no-cov` ; `pytest tests\backtest --no-cov` ; `python -m scripts.generer_rapport_backtest` ; script de statistiques 250/60 (hors dépôt) |
 | Résultat et preuve | 250/60 : 82 → 90 trades, réussite 34,1 % → 44,4 %, Sharpe 0,022 → 0,533, drawdown 17,7 % → 6,0 % ; 36 trades franchissent une frontière ; rapport régénéré |
-| Tests | exécutés et réussis : 381 (dont 6 nouveaux) ; non vérifié : échec des nouveaux tests sur l'ancien code (pas de `git stash`, pour préserver les modifications existantes) |
+| Tests | exécutés et réussis : 381 (dont 5 nouveaux) ; non vérifié : échec des nouveaux tests sur l'ancien code (pas de `git stash`, pour préserver les modifications existantes) |
 | Risques / suites | Sharpe ≈ 2 erreurs-types : pas une preuve de rentabilité future ; la calibration simule toujours chaque TRAIN isolément |
 
 ## JT-003 — Correction A5 : flux incrémental D2 chronologique (D-026)
@@ -143,7 +143,7 @@ Aucun commit, push ni merge n'a été effectué pendant ces événements.
 | Décision / validation | Points 1-3 et 8-12 demandés par M. V. RASOARINIRINA. Points 8-12 : **documents préparés uniquement**, les validations restent à obtenir (encadreur, Piste Data, Piste IA, relectrice) |
 | Commandes | `ruff check .` ; `pytest tests\test_api_routes_offre.py tests\backtest\test_commission.py --no-cov` ; `pytest` |
 | Résultat et preuve | 465 réussis, couverture 99 % ; résultats de référence inchangés (commission 0) |
-| Tests | 27 nouveaux (24 routes, 3 commission) ; aucun échec |
+| Tests | 26 nouveaux (23 routes, 3 commission) ; aucun échec |
 | Risques / suites | Rapports `POST /backtest` en mémoire (100 au plus, perdus au redémarrage) ; D8 (`paper_trading/`) n'applique ni commission ni coupe-circuit : à aligner avant activation |
 
 ## JT-011 — Commit de recette (point 1)
@@ -155,6 +155,77 @@ Aucun commit, push ni merge n'a été effectué pendant ces événements.
 | Exclusion | `docs/references/` non commité : documents de référence externes, dont un mémoire d'un autre étudiant contenant des données personnelles (CV, téléphone) |
 | Décision / validation | Commit demandé explicitement par M. V. RASOARINIRINA (point 1) ; **aucun push** |
 | Résultat et preuve | voir `git log -1` |
+
+## JT-012 — Documents de validation publiés pour l'encadreur et les deux pistes
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-18, après JT-011 |
+| Phase / objectif | Phases 8-9 : remettre le dossier de recette J3 à l'encadreur et les demandes aux Pistes Data et IA |
+| Action | Trois documents partageables (Claude Docs, privés tant que non partagés) reprenant `docs/dossier_recette_J3.md` et `docs/demandes_coordination.md` (parties 1 et 2), avec listes déroulantes de décision ou de statut et colonnes de réponse |
+| Liens | Dossier de recette J3 : https://claude.ai/artifact/Tm1hN2D6czk7rXm8eXrn27 · Demandes à la Piste Data : https://claude.ai/artifact/WP2RzafXc3Xy9TcEz47zYv · Relecture du contrat par la Piste IA : https://claude.ai/artifact/6L9j5T6MxjXLy4oCGvjXDG |
+| Décision / validation | Remise demandée par M. V. RASOARINIRINA ; **partage et envoi des liens : à faire par elle** (aucun message envoyé par l'assistant) |
+| Suites | Reporter les réponses (V1-V12, DA1-DA5, IA1-IA6) dans le code et `docs/decisions.md` |
+
+## JT-013 — Proposition de stockage du journal de paper-trading D8
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-18, vers 15:00 |
+| Phase / objectif | Phase 8 (interfaces avec Data et IA) : préparer la décision de stockage du journal D8 (travail commun) |
+| Faits vérifiés | D8 ne conserve son journal qu'en mémoire (`paper_trading/simulator.py::JournalTrade`, `portfolio.py::TradeRejete`) ; offre §2.6 : PostgreSQL + TimescaleDB opéré par la Piste Data, « Piste 2 et Piste 3 y accèdent uniquement via l'API de Piste 1 » ; §2.7 : routes `/simulation/*`, séries en ajout seulement ; §8.2 et planning S12 : sauvegarde et restauration testées |
+| Action | Document partageable : https://claude.ai/artifact/GuQ5df5MxA6FERoNyEgnAd — 6 questions (Q1-Q6), 4 options comparées, schéma d'architecture, modèle de 5 tables (`simulation.campagne`, `decision`, `trade`, `capital`, `correction`), règles (ajout seulement, secrets, sauvegarde), rôles et calendrier S9-S13 |
+| Recommandation | Option A (schéma `simulation` sur le serveur PostgreSQL du projet), conditionnée à l'interprétation de la règle §2.6 (Q2) ; option C (fichier) pour le développement et la CI ; MongoDB non recommandé |
+| Décision / validation | Proposition seulement : **à valider** par l'encadreur et les Pistes Data et IA ; aucun code écrit, aucune dépendance installée |
+
+## JT-014 — Rédaction du mémoire (canevas IA DEV) : 4.3.2, chapitres 5, 7, 8, 9 et parties finales
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-18, de 15:00 environ à 16:32 (mesurée) |
+| Phase / objectif | Phase 10 (documentation et mémoire) |
+| Fichiers | entrée : `docs/references/RapportMemoire-M2_corrige&&.docx` (**non modifié**) ; sortie : `docs/references/RapportMemoire-M2_corrige_v2.docx` et son aperçu PDF (dossier non versionné) ; correction de comptes de tests dans `docs/decisions.md`, `docs/D3_processus.md` et ce journal (5 tests de continuité au lieu de 6, 23 tests de routes au lieu de 24) |
+| Action | 4.3.2 réécrit (comparaisons méthodes et outils, références [1]-[19]) ; chapitre 5 (rôles Scrum, backlog, dictionnaire de 40 données, 18 règles de gestion, 7 diagrammes UML) ; chapitre 7, 8.1-8.5, 9.1 ; contenu d'un autre projet (feux tricolores, Firebase, React) retiré des chapitres 7 à 9 ; conclusion, bibliographie, webographie, glossaire, annexes, résumé, abstract ; remarques en jaune traitées (abréviations triées, introduction, CV) |
+| Preuves | diagrammes tirés du code ; captures réelles du panneau Streamlit et de /docs (serveurs lancés en local puis arrêtés) ; comptes de tests issus de `pytest --co` et d'exécutions (465 réussis) ; document validé (schémas OOXML) et ouvert par Word 16 (68 pages) |
+| Décision / validation | Rédaction demandée par M. V. RASOARINIRINA ; **relecture par elle et validation par l'encadreur académique à faire** ; passages surlignés en jaune = informations à vérifier ou sections en attente (chapitre 6, 8.4, 8.5, 9.2, 9.3, dates de consultation, nombres de pages) |
+| Limites | Légendes en texte simple (comme aux chapitres 3 et 4) : elles n'alimentent pas les listes automatiques des figures et tableaux ; sommaire et listes à mettre à jour dans Word (F9) |
+
+
+## JT-015 — Mémoire : figure 3.1 (diagramme de Gantt) refaite en image imprimable
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-18 17:01 (UTC+03:00) |
+| Phase / objectif | Phase 10 (mémoire) — section 3 « Chronogramme de travail » |
+| Fichiers | sortie : `docs/references/RapportMemoire-M2_corrige_v3.docx` et `..._v3_apercu.pdf`, figure `docs/references/figure_3_1_gantt.png` et son script `figure_3_1_gantt.py` (dossier non versionné) ; v2 et original **non modifiés** (v2 ouverte dans Word, donc verrouillée) |
+| Action | Ancienne figure 3.1 (capture sombre de 736 px de large, sans numéros de semaine) remplacée par un Gantt matplotlib sur fond blanc (300 dpi, 17 cm) : semaines S0 à S16 avec la date du lundi, bandes de sprint, 18 tâches (piste Quantitative, travail commun, phase académique) et 8 jalons datés (T0 24/08 à J6 11/12) ; phrase d'introduction de la figure réécrite et « lignes solidaires » activé |
+| Motif | Demande de M. V. RASOARINIRINA : figure illisible à l'impression |
+| Sources des données | Planning_DINIKA_3mois.xlsx (colonne Quant) et tableau 3.5 du mémoire ; jalons de l'offre technique |
+| Vérification | document validé (schémas OOXML, « All validations PASSED ») ; export PDF par Word 16 : 68 pages ; page 30 contrôlée visuellement (texte, figure, légende et note sur la même page) |
+| Décision / validation | Relecture par l'autrice ; dates prévisionnelles à confirmer par l'encadreur (note sous la figure conservée) |
+| Limites | Sommaire et listes à mettre à jour dans Word (F9) |
+
+
+## JT-016 — Panneau D7 : performance, champs du contrat v1.1, lisibilité
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-18 23:37 (UTC+03:00) |
+| Phase / objectif | Phase 6 (corrections progressives) — amélioration du panneau D7, points 1 à 7 validés par M. V. RASOARINIRINA (« commencer par les points 1 à 4 et puis continuer ») |
+| Fichiers | `dashboard/panel_quant.py` (affichage seulement) ; `tests/dashboard/test_panneau_streamlit.py` (+4 tests) ; `docs/references/figure_3_1_gantt.py` mis en forme pour le lint (non versionné) |
+| Constat de départ | capture du panneau : « Synthèse calculée en 5,39 s (critère CDC : < 3 s) » au premier affichage ; mesure hors Streamlit : imports 4,62 s, 1re synthèse 1,70 s, suivantes 0,18 s ; champs v1.1 non affichés ; bulle du drawdown contraire à D-009 (A6) ; D8 vide affiché comme une courbe plate ; axes partant de 0 ; titre « Quantitatif » |
+| Action | 1) synthèse mise en cache (`st.cache_data`, clé = empreinte de la série) et légende distinguant temps d'affichage et calcul initial ; 2) indicateurs « Signal d'entrée » et « Niveau de risque » (justification chiffrée en bulle, seuils lus dans la config) ; 3) bulle du drawdown corrigée (A6) ; 4) message explicite quand D8 n'a aucun trade ; 5) graphiques Altair à axe ajusté, palette validée, bulles au survol ; 6) courbes de capital datées ; 7) titre corrigé |
+| Non modifié | calculs D2, D3, D4, D8, paramètres financiers, contrats d'interface |
+| Commandes | `.venv\Scripts\python -m ruff check .` ; `.venv\Scripts\python -m pytest -q` ; lancement `streamlit run dashboard/panel_quant.py` et captures CDP |
+| Résultats | ruff : aucune erreur ; pytest : **469 réussis** (465 + 4), couverture 99,57 % ; capture : premier affichage 0,87 s, rechargement 0,00 s (cache) ; ES : signal d'entrée « Non », niveau de risque « Faible » (ATR 0,81 % du prix, percentile 0,116 sur 250 séances) |
+| Limites | le temps du tout premier affichage dépend de la machine (imports ≈ 4,6 s hors synthèse, non comptés dans le critère) ; le cache vaut pour la durée de vie du serveur Streamlit ; graphique RSI laissé en échelle 0-100 (échelle naturelle de l'indicateur) |
+| Décision / validation | Relecture du diff par M. V. RASOARINIRINA ; aucun commit |
+
+
+## JT-017 — Exécution de D8 (paper-trading hors-échantillon) sur le pack réel ES
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-18 23:41 (UTC+03:00) |
+| Phase / objectif | Démonstration de D8 demandée par M. V. RASOARINIRINA ; exécution seule, aucun fichier du projet modifié |
+| Commande | script hors dépôt appelant `paper_trading.simulator.simuler_paper_trading_hors_echantillon` (pack ES v1.0, SHA-256 vérifié, capital 2 000 000 $) |
+| Résultats observés | 1000 bougies / 60 hors-échantillon (réglage du panneau) : 0 trade ; pack complet / 30 (défaut) : 1 trade, -0,99 % ; 250 : 3 trades (1 gagnant), -0,28 % ; 500 : 9 trades (3 gagnants), +0,34 %, chute max 2,18 % ; k ATR calibré sur la zone de validation = 2,0 dans tous les cas |
+| Lecture | pertes proches de 1 % du capital par trade perdant (règle D4) ; gains proches de 2 fois le risque (take-profit) ; trop peu de trades pour conclure statistiquement ; résultat historique, aucune garantie de rentabilité future |
+| Limites | D8 n'a ni route API ni journal persistant (stockage en attente de la proposition commune) ; la campagne officielle sur au moins 2 instruments est prévue en S12-S13 |
 
 ---
 

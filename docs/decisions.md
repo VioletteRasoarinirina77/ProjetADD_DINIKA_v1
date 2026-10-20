@@ -252,7 +252,7 @@ complète (D-021 : 79 trades, environ 43 % de gagnants), ce qui confirme que l'a
 Lecture honnête : un Sharpe de 0,53 sur 14,5 ans représente environ deux erreurs-types (≈ 0,26), pour une
 seule règle et un seul instrument ; ce n'est pas une preuve de rentabilité future.
 
-**Tests.** `tests/backtest/test_continuite_fenetres.py` (6 tests : stop conservé quand le multiplicateur
+**Tests.** `tests/backtest/test_continuite_fenetres.py` (5 tests : stop conservé quand le multiplicateur
 change, position finale renvoyée, appel par bougie avec le capital réalisé, équivalence avec une simulation
 continue de la zone TEST, frontières franchies, calibration de chaque fenêtre sur son seul train) ; valeurs de
 `tests/backtest/test_reference_pack_es.py` mises à jour ; rapport régénéré.
@@ -369,4 +369,4 @@ commission non nulle. **Valeur à fixer** par l'encadreur (tarif du courtier sim
 - `/risque/alertes?instruments=` : alertes D7 (instruments réels par défaut), synthèse sur 1 000 bougies (D-011).
 `GET /backtest/{instrument}` (60/20 par défaut) est conservé pour compatibilité. La fenêtre de 1 000 bougies est définie
 une seule fois (`dashboard/synthese.py::FENETRE_MAX_BOUGIES_PACK`).
-**Tests.** `tests/test_api_routes_offre.py` (24 tests : valeurs identiques aux modules, périodes, erreurs 403/404/422).
+**Tests.** `tests/test_api_routes_offre.py` (23 tests : valeurs identiques aux modules, périodes, erreurs 403/404/422).

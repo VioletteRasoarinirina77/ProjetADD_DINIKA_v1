@@ -84,3 +84,28 @@ def test_le_panneau_fonctionne_pour_chaque_instrument():
     for instrument in application.selectbox[0].options:
         application.selectbox[0].select(instrument).run()
         assert not application.exception, f"exception pour {instrument}"
+
+
+def test_le_panneau_affiche_les_champs_du_contrat_v1_1(application):
+    """D-030 : signal d'entrée et niveau de risque visibles, avec les mêmes valeurs que le moteur."""
+    valeurs = {m.label: m.value for m in application.metric}
+    assert valeurs.get("Signal d'entrée") in {"Oui", "Non", "N/A"}
+    assert valeurs.get("Niveau de risque") in {"Faible", "Modéré", "Élevé", "N/A"}
+
+
+def test_la_bulle_du_drawdown_suit_la_decision_d009(application):
+    aides = [m.help for m in application.metric if m.label == "Drawdown max"]
+    assert aides and "dollars" in aides[0] and "100 % investi" not in aides[0]
+
+
+def test_la_synthese_est_mise_en_cache_et_s_affiche_sous_3_secondes(application):
+    """Streamlit réexécute le script à chaque action : la synthèse déjà calculée doit venir du cache."""
+    application.run()  # même réglage : relecture du cache
+    lignes = [c.value for c in application.caption if c.value.startswith("Synthèse affichée en")]
+    assert lignes, "légende de chronométrage de la synthèse absente"
+    assert float(lignes[0].split("en ")[1].split(" s")[0]) < 3.0
+
+
+def test_d8_sans_trade_affiche_un_message_explicite_et_non_une_courbe_plate(application):
+    if any("Aucun trade complet" in i.value for i in application.info):
+        assert not any(m.label == "Capital final" for m in application.metric)

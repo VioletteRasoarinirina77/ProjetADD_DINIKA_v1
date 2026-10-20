@@ -292,7 +292,7 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 | 10 | **Valeurs de référence sur le PACK réel** (90 trades, Sharpe 0,533…) | `pytest tests/backtest/test_reference_pack_es.py --no-cov -q` | 1 passed |
 | 11 | Rapport reproductible | `pytest tests/scripts/test_generer_rapport_backtest.py --no-cov -q` | 7 passed |
 | 12 | **Bougie d'entrée (D-020)** : stop / take-profit le jour de l'entrée, gaps, priorité au stop | `pytest tests/backtest/test_bougie_entree.py --no-cov -q` | 14 passed |
-| 13 | **Continuité entre fenêtres TEST (D-023)** | `pytest tests/backtest/test_continuite_fenetres.py --no-cov -q` | 6 passed |
+| 13 | **Continuité entre fenêtres TEST (D-023)** | `pytest tests/backtest/test_continuite_fenetres.py --no-cov -q` | 5 passed |
 | 14 | **Tout D3 d'un coup** | `pytest tests/backtest --no-cov -q` | **81 passed** |
 
 **Commandes ciblées utiles en démonstration :**
