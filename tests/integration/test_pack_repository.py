@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from audit.logger import FICHIER_AUDIT, execution
 from backtest.walk_forward import walk_forward_backtest
 from contracts.schemas import Bougie
 from integration.pack_repository import ErreurIntegritePack, PackDataRepository
@@ -189,3 +190,77 @@ def test_integrite_leve_filenotfounderror_si_le_csv_est_absent(tmp_path):
 def test_gaps_retourne_les_gaps_documentes_du_pack():
     gaps = PackDataRepository(PACK_REEL).gaps("ES")
     assert gaps  # non vide : 3 gaps calendaires documentés dans v1.0
+
+
+
+# ---------------------------------------------------------------------------
+# Rejets d'intégrité journalisés avant l'erreur (toujours sur une COPIE du pack)
+# ---------------------------------------------------------------------------
+
+
+def _lignes_journal_depuis(taille: int) -> list[dict]:
+    with open(FICHIER_AUDIT, encoding="utf-8") as f:
+        f.seek(taille)
+        return [json.loads(ligne) for ligne in f if ligne.strip()]
+
+
+def _copie_du_pack(tmp_path):
+    pack_copie = tmp_path / "pack_copie"
+    shutil.copytree(PACK_REEL, pack_copie)
+    with open(pack_copie / "reproducibility" / "DATASET_MANIFEST.json", encoding="utf-8") as f:
+        manifest = json.load(f)
+    return pack_copie, manifest
+
+
+def _modifier_le_csv(pack_copie, manifest):
+    with open(pack_copie / "dataset" / manifest["dataset_name"], "a", encoding="utf-8") as f:
+        f.write("\n2099-01-01 00:00:00+00:00,databento,ES,0,1,1,1,1,1\n")
+
+
+def test_un_csv_modifie_est_journalise_comme_rejet_avant_l_erreur(tmp_path):
+    pack_copie, manifest = _copie_du_pack(tmp_path)
+    _modifier_le_csv(pack_copie, manifest)
+    taille = FICHIER_AUDIT.stat().st_size
+    with execution("test-rejet-pack"), pytest.raises(ErreurIntegritePack):
+        PackDataRepository(pack_copie).verifier_integrite()
+    rejets = [ligne for ligne in _lignes_journal_depuis(taille) if ligne["type"] == "rejet_integrite_pack"]
+    assert len(rejets) == 1
+    rejet = rejets[0]
+    assert rejet["motif"] == "empreinte_differente_du_manifest"
+    assert rejet["instrument_id"] == "ES"
+    assert rejet["id_execution"] == "test-rejet-pack"
+    assert rejet["sha256_attendu"] == manifest["sha256"]
+    assert rejet["sha256_obtenu"] != manifest["sha256"]
+    assert rejet["fichier"] == manifest["dataset_name"]
+    assert str(tmp_path) not in json.dumps(rejet, ensure_ascii=False)  # jamais de chemin local
+
+
+def test_un_csv_et_un_manifest_modifies_ensemble_sont_rejetes_par_l_empreinte_officielle(tmp_path):
+    pack_copie, manifest = _copie_du_pack(tmp_path)
+    _modifier_le_csv(pack_copie, manifest)
+    repo = PackDataRepository(pack_copie)
+    hachage = __import__("hashlib").sha256((pack_copie / "dataset" / manifest["dataset_name"]).read_bytes())
+    repo._manifest["sha256"] = hachage.hexdigest()  # manifest « recalculé » après la modification
+    taille = FICHIER_AUDIT.stat().st_size
+    with pytest.raises(ErreurIntegritePack):
+        repo.verifier_integrite()
+    rejets = [ligne for ligne in _lignes_journal_depuis(taille) if ligne["type"] == "rejet_integrite_pack"]
+    assert [r["motif"] for r in rejets] == ["empreinte_differente_de_l_officielle"]
+
+
+def test_un_csv_absent_est_journalise_comme_rejet(tmp_path):
+    pack_copie, _ = _copie_du_pack(tmp_path)
+    for csv_ in (pack_copie / "dataset").glob("*.csv"):
+        csv_.unlink()
+    taille = FICHIER_AUDIT.stat().st_size
+    with pytest.raises(FileNotFoundError, match="Dataset introuvable"):
+        PackDataRepository(pack_copie).verifier_integrite()
+    rejets = [ligne for ligne in _lignes_journal_depuis(taille) if ligne["type"] == "rejet_integrite_pack"]
+    assert [r["motif"] for r in rejets] == ["dataset_introuvable"]
+    assert "sha256_attendu" not in rejets[0]
+
+
+def test_un_pack_intact_ne_journalise_aucun_rejet():
+    taille = FICHIER_AUDIT.stat().st_size
+    PackDataRepository(PACK_REEL).verifier_integrite()
+    assert not [ligne for ligne in _lignes_journal_depuis(taille) if ligne["type"] == "rejet_integrite_pack"]

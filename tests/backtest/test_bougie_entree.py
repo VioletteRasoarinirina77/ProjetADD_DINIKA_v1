@@ -211,3 +211,22 @@ def test_sur_le_pack_es_aucune_position_ne_survit_a_un_stop_touche_le_jour_de_l_
         if df["low"].iloc[i] <= stop:
             assert t["sortie_ts"] == t["entree_ts"], "stop touché à l'entrée mais position conservée"
             assert t["prix_sortie"] == stop
+
+
+# =========================== MOTIF DE SORTIE (traçabilité, aucun effet sur le calcul) =============
+
+@pytest.mark.parametrize(
+    ("bougies", "motif_attendu"),
+    [
+        ([CALME, TOUCHE_STOP, CALME], "stop"),
+        ([CALME, LOW_EGAL_STOP, CALME], "stop"),
+        ([CALME, TOUCHE_TP, CALME], "take_profit"),
+        ([CALME, TOUCHE_LES_DEUX, CALME], "stop"),  # stop prioritaire
+        ([CALME, CALME, (STOP - 10.0, STOP - 5.0, STOP - 15.0)], "stop_gap"),  # ouvre sous le stop
+        ([CALME, CALME, (TP + 10.0, TP + 20.0, TP + 5.0)], "take_profit"),  # gap haussier : prix du TP
+    ],
+)
+def test_le_motif_de_sortie_correspond_a_la_regle_appliquee(bougies, motif_attendu):
+    _, trades = _simuler(bougies)
+    assert len(trades) == 1
+    assert trades[0]["motif_sortie"] == motif_attendu

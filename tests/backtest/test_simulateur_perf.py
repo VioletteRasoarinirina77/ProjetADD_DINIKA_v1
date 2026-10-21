@@ -48,12 +48,14 @@ def _simuler_trades_reference(df, instrument_id, capital, k):
         touche_stop, touche_tp = suivante["low"] <= stop, suivante["high"] >= objectif
         if touche_stop or touche_tp:
             sortie = min(stop, float(suivante["open"])) if touche_stop else objectif
+            motif = ("stop_gap" if sortie < stop else "stop") if touche_stop else "take_profit"
             points = sortie - prix - config.spread_points
             dollars = points * config.multiplicateur_contrat * taille
             capital_courant += dollars
             trades.append({
                 "entree_ts": entree_ts, "sortie_ts": df.index[i + 1], "prix_entree": prix,
                 "prix_sortie": sortie, "pnl_points": points, "taille": taille, "pnl_dollars": dollars,
+                "motif_sortie": motif,
             })
             position = None
     return trades

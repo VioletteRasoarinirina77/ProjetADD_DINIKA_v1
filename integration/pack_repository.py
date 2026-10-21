@@ -92,6 +92,7 @@ class PackDataRepository:
         chemin = self._chemin_dataset()
 
         if not chemin.exists():
+            self._journaliser_rejet("dataset_introuvable")
             raise FileNotFoundError(f"Dataset introuvable : {chemin}")
 
         sha_attendu = self._manifest["sha256"]
@@ -103,6 +104,7 @@ class PackDataRepository:
         sha_reel = hachage.hexdigest()
 
         if sha_reel != sha_attendu:
+            self._journaliser_rejet("empreinte_differente_du_manifest", sha_attendu, sha_reel)
             raise ErreurIntegritePack(
                 f"Le dataset {chemin.name} ne correspond plus au manifest "
                 f"(attendu {sha_attendu}, obtenu {sha_reel}). "
@@ -115,6 +117,7 @@ class PackDataRepository:
         # CSV). L'empreinte officielle épinglée dans config/instruments.py fait foi.
         sha_officiel = self._sha_officiel()
         if sha_officiel is not None and sha_reel != sha_officiel:
+            self._journaliser_rejet("empreinte_differente_de_l_officielle", sha_officiel, sha_reel)
             raise ErreurIntegritePack(
                 f"Le dataset {chemin.name} ne correspond pas à l'empreinte officielle de "
                 f"{self._manifest['instrument']} (attendue {sha_officiel}, obtenue {sha_reel}), "
@@ -122,6 +125,20 @@ class PackDataRepository:
                 f"Une nouvelle version du dataset exige de mettre à jour sha256_dataset_attendu "
                 f"(config/instruments.py) après validation avec la Piste DATA."
             )
+
+    def _journaliser_rejet(
+        self, motif: str, sha_attendu: str | None = None, sha_obtenu: str | None = None
+    ) -> None:
+        """Trace le refus du pack avant l'erreur : nom du fichier seulement, jamais le chemin local."""
+        details = {
+            "motif": motif,
+            "fichier": self._manifest.get("dataset_name"),
+            "dataset_version": self._manifest.get("dataset_version"),
+        }
+        if sha_attendu is not None:
+            details["sha256_attendu"] = sha_attendu
+            details["sha256_obtenu"] = sha_obtenu
+        journaliser_decision("rejet_integrite_pack", self._manifest.get("instrument", "inconnu"), details)
 
     def _sha_officiel(self) -> str | None:
         instrument = self._manifest.get("instrument")

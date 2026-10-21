@@ -244,7 +244,12 @@ l'**outillage** et le **protocole hors-échantillon**, pas une stratégie.
 ValidationBacktest ─┬─► API  GET /backtest/{instrument}
                     ├─► docs/rapport_backtest_ES_v1.0.md  (python -m scripts.generer_rapport_backtest)
                     └─► D7   panneau de risque (Sharpe, drawdown, taux de réussite, nombre de trades)
+
+Trades de la zone TEST ──► journal d'audit : une ligne « trade_simule » par trade (routes /backtest)
 ```
+
+Exemple réel (`POST /backtest`, ES, 250/60) : 90 lignes de trades (40 `take_profit`, 49 `stop`, 1 `stop_gap`) et une
+ligne pour la position non clôturée (entrée le 2026-08-03, 2 contrats). 40 / 90 = 44,4 %, le taux de réussite publié.
 
 ---
 
@@ -269,6 +274,12 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 - **Données gelées** : le SHA-256 du CSV est vérifié avant tout calcul ; une modification du fichier arrête le pipeline.
 - **Rapport reproductible** : `python -m scripts.generer_rapport_backtest` écrit le rapport avec la version du dataset
   et son SHA-256 ; hors date de génération, il est identique d'une exécution à l'autre.
+- **Traçabilité de chaque trade** : chaque trade simulé porte un `motif_sortie` (`stop`, `stop_gap` si la bougie
+  ouvre sous le stop, `take_profit`), lu par aucun calcul ; les routes `/backtest` l'écrivent dans le journal d'audit
+  avec l'entrée, la sortie, la taille et le PnL, sous l'identifiant d'exécution de la requête.
+- **Fenêtres par défaut** : le protocole court 60/20 de `walk_forward_backtest`, de `GET /backtest/{instrument}` et
+  du panneau D7 est défini une seule fois (`config/instruments.py` : `TAILLE_TRAIN_DEFAUT`, `TAILLE_TEST_DEFAUT`) ;
+  le protocole de référence reste 250/60.
 
 ---
 

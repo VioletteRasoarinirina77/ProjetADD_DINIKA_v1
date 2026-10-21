@@ -16,7 +16,9 @@ incrémentale est chronométrée sur le pack réel (`tests/indicators/test_laten
 ## D3 — Walk-forward
 Signal d'entrée : `Close(t) > SMA20(t)` et `Close(t-1) <= SMA20(t-1)`, calculé **une seule fois
 sur la série continue** puis transporté dans chaque fenêtre (D-016).
-Fenêtres [train][test] chronologiques. Le multiplicateur ATR est calibré sur train
+Fenêtres [train][test] chronologiques : 250/60 pour le protocole de référence
+(`ParametresSignalQuantitatif`), 60/20 par défaut ailleurs (`TAILLE_TRAIN_DEFAUT`, `TAILLE_TEST_DEFAUT`,
+`config/instruments.py`). Le multiplicateur ATR est calibré sur train
 (meilleur Sharpe parmi `CANDIDATS_MULTIPLICATEUR_ATR`) puis appliqué tel quel sur test ;
 le résultat ne provient que des fenêtres test. Déterminisme par construction (règles
 pures, aucun tirage aléatoire).

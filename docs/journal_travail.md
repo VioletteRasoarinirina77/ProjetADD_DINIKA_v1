@@ -227,6 +227,148 @@ Aucun commit, push ni merge n'a été effectué pendant ces événements.
 | Lecture | pertes proches de 1 % du capital par trade perdant (règle D4) ; gains proches de 2 fois le risque (take-profit) ; trop peu de trades pour conclure statistiquement ; résultat historique, aucune garantie de rentabilité future |
 | Limites | D8 n'a ni route API ni journal persistant (stockage en attente de la proposition commune) ; la campagne officielle sur au moins 2 instruments est prévue en S12-S13 |
 
+
+## JT-018 — A9 (identifiant d'exécution), D-033 (moteur interne), réglage D8 dans le panneau
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-20 07:08 (UTC+03:00) |
+| Phase / objectif | Phase 6 — étapes validées par M. V. RASOARINIRINA le 2026-10-20 (« A9, puis D-033, puis le réglage D8 ») ; commit 324c868 confirmé par elle |
+| Fichiers | `audit/logger.py`, `main.py` (middleware), `audit/test_audit.py` (+6 tests) ; `docs/decisions.md` (D-033) ; `dashboard/panel_quant.py`, `tests/dashboard/test_panneau_streamlit.py` (+3 tests) |
+| A9 | chaque ligne du journal d'audit porte `id_execution` ; une requête HTTP = une exécution (la requête et ses décisions partagent l'identifiant, renvoyé dans l'en-tête `X-Id-Execution`) ; un identifiant fourni par l'appelant n'est repris que s'il respecte `^[A-Za-z0-9_-]{1,64}$` (pas d'injection dans le journal) ; hors requête : identifiant du processus. Champ ajouté, aucun champ existant modifié |
+| D-033 | arbitrage « backtesting.py / vectorbt (arbitré en Sprint 0) » de l'offre §2.6 tracé : moteur interne pandas/NumPy ; aucune importation de `backtesting` ni `vectorbt` dans le dépôt ; retrait de `backtesting==0.6.6` **proposé, non appliqué** (autorisation requise) |
+| Réglage D8 | curseur 60 / 250 / 500 bougies hors-échantillon sur l'historique chargé complet (une durée n'est proposée que si elle laisse au moins la moitié de la série pour calibrer : 60 seulement sur les fixtures de 300 bougies) ; légende datée avec k ATR ; signale quand la période recouvre celle du backtest D7 (sans effet sur D8) ; temps mesuré : 0,04 à 0,31 s |
+| Commandes | `.venv\Scripts\python -m ruff check .` ; `.venv\Scripts\python -m pytest -q` ; panneau lancé et capture CDP avec le curseur sur 500 |
+| Résultats | ruff : aucune erreur ; pytest : **478 réussis** (469 + 9), couverture 99,57 % ; panneau à 500 bougies : 9 trades, capital final 2 006 847,78 $, identique à JT-017 |
+| Limites | l'identifiant d'exécution n'est pas encore transmis par le panneau Streamlit (qui n'appelle pas l'API) ; signaler le nouvel en-tête aux pistes IA et Data |
+| Décision / validation | Relecture du diff par M. V. RASOARINIRINA ; D-033 à valider par l'encadreur ; aucun commit pour ce groupe |
+
+
+## JT-019 — D-033 marquée « en attente » ; analyse du retrait de `backtesting==0.6.6` (lecture seule)
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-20 07:15 (UTC+03:00) |
+| Phase / objectif | Consignes de M. V. RASOARINIRINA du 2026-10-20 : aucun nouveau commit sans accord ; ne pas retirer la dépendance avant l'avis de l'encadreur ; D-033 en attente |
+| Fichiers | `docs/decisions.md` (D-033 : titre, statut « en attente de validation par l'encadreur », « Décision proposée ») ; aucun fichier de dépendances modifié |
+| Constats | `backtesting==0.6.6` n'est déclaré que dans `requirements-core.txt`, installé par la CI (`ci.yml`) et l'image Docker ; aucune importation dans le code ni les tests ; il entraîne `bokeh` 3.10.0 (32 Mo), qui seul entraîne `tornado` et `xyzservices` ; Streamlit 1.64 dépend de starlette/uvicorn et n'importe pas tornado (0 fichier) ; `jinja2`, `pillow`, `packaging`, `narwhals`, `pyyaml` restent requis par d'autres paquets |
+| Commandes | `pip show backtesting bokeh tornado …` ; recherche des importations dans `.venv/Lib/site-packages/streamlit` ; `python -X importtime -c "import main, dashboard.synthese"` ; suite complète lancée avec un bloqueur d'importation de `backtesting`, `bokeh`, `tornado`, `xyzservices` (script hors dépôt) |
+| Résultats | importtime : aucun de ces modules chargé ; suite avec bloqueur : **478 réussis**, aucune tentative d'importation des paquets bloqués |
+| Non exécuté | installation propre sans `backtesting` (nouvel environnement, build Docker, CI) : demande d'installer des paquets, non autorisé à ce stade |
+| Lien mémoire | tableau des versions du mémoire (ligne « backtesting 0.6.6 », surlignée) à mettre à jour selon la décision finale |
+| Décision / validation | Retrait **à valider par l'encadreur** puis par M. V. RASOARINIRINA |
+
+
+## JT-020 — Note de coordination sur l'en-tête `X-Id-Execution` (pistes IA et Data)
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-20 07:17 (UTC+03:00) |
+| Phase / objectif | Phase 8 (interfaces DATA et IA) — synthèse demandée par M. V. RASOARINIRINA pour la prochaine coordination |
+| Livrable | page privée https://claude.ai/artifact/Twwe6J1TEQB8TGVmrrjNXR (partage par M. V. RASOARINIRINA elle-même ; aucun message envoyé) |
+| Contenu | rôle, règles du service Quant (reprise si `^[A-Za-z0-9_-]{1,64}$`, sinon nouvel identifiant, erreurs comprises), exemple réel, changements recommandés par piste (aucun obligatoire, rétrocompatible), exemples httpx et FastAPI, règles (pas d'authentification, pas de donnée personnelle), 4 questions de coordination |
+| Preuve de l'exemple | appels `TestClient` le 2026-10-20 sur `/signal/ES` : identifiant `ia-fusion-0001` repris dans la réponse et sur les 3 lignes de journal ; sans en-tête → `2e99ff8727bd4abb` ; valeur invalide remplacée par `78e6da76fd7b45ea` ; 404 avec identifiant renvoyé |
+| Constat ajouté | l'API Quant n'a pas de configuration CORS : à prévoir seulement pour un tableau de bord navigateur (React) qui lirait l'en-tête |
+| Statut | Proposition **à valider** en coordination ; transmission de l'identifiant vers l'API Data : **à faire** côté Quant |
+
+
+## JT-021 — Note `X-Id-Execution` finale, synthèse des décisions en attente, revue des changements non commités
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-20 07:26 (UTC+03:00) |
+| Phase / objectif | Consignes de M. V. RASOARINIRINA du 2026-10-20 : sécuriser et comprendre les changements avant tout commit ; aucune modification de code, de dépendance ni de document de référence |
+| Livrables | note `X-Id-Execution` version 1.0 (https://claude.ai/artifact/Twwe6J1TEQB8TGVmrrjNXR, résumé ajouté) ; synthèse des 16 décisions en attente pour l'encadreur (https://claude.ai/artifact/R54T84sNjDQdPu5FDmP6fF), qui complète V1-V12 par D-020, l'arrondi au tick et D-033 ; pages privées, transmission par M. V. RASOARINIRINA |
+| Vérifications (lecture seule) | D8 à 60 bougies avant/après le passage au pack complet : k = 2,0, 0 trade, capital 2 000 000 $, début de zone 2026-07-06 dans les deux cas ; fixtures GOLD et ES : 300 bougies, seule la durée 60 proposée |
+| Erreur corrigée | première version de la synthèse : valeurs avant/après de D-020 inversées ; corrigé (version 2) d'après `docs/decisions.md` |
+| Tests | aucun code modifié depuis la dernière exécution complète (478 réussis) : pas de nouvelle exécution |
+| Décision / validation | Commit du groupe A9 + D8 + documentation : **en attente de l'accord explicite** de M. V. RASOARINIRINA |
+
+
+## JT-022 — Revue des changements non commités : série courte, clé de cache, journal d'audit (lecture seule)
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-20 07:44 (UTC+03:00) |
+| Phase / objectif | Consignes de M. V. RASOARINIRINA du 2026-10-20 : vérifier, proposer, ne rien appliquer |
+| Série courte | panneau lancé (AppTest, pack remplacé en mémoire par ses N dernières bougies) : plantage `ValueError` de `walk_forward_backtest` dans la synthèse D7 pour N = 100, 119, 120, 130, 139 ; aucune erreur à partir de N = 140 (curseur D8 = [60]). Le cas « curseur D8 vide » (N < 120) est donc inatteignable. Défaut **antérieur** : `dashboard/synthese.py` et `backtest/walk_forward.py` identiques depuis 49b2774 ; `construire_synthese_panneau_risque` échoue à 139 et réussit à 140 |
+| Clé de cache | clé actuelle (nombre, premières et dernières dates, dernier Close) inchangée après +10 % sur le Close de la bougie 150 d'une fixture : défaut confirmé ; empreinte de contenu (tous les champs de `Bougie`, fenêtre utilisée) : 5,5 ms sur 1 000 bougies, 25,5 ms sur 4 453 |
+| Journal d'audit | ancien et nouveau `FormateurJSON` sur 3 enregistrements : champs existants identiques, seul ajout `id_execution` ; 10 routes (200, 201, 403, 404, 422) : en-tête renvoyé et toutes les lignes portent l'identifiant envoyé ; 16 requêtes simultanées sur 8 fils : aucun mélange |
+| HTTP 500 | route temporaire ajoutée en mémoire : statut 500, aucune ligne de journal, pas d'en-tête ; même structure qu'avant A9 (`await call_next` sans `try`) : défaut **antérieur** |
+| Fichiers modifiés | aucun fichier de code ; ce journal seulement |
+| Suites | corrections proposées (série courte, clé de cache, erreurs 500) **en attente d'accord** |
+
+
+## JT-023 — Panneau : message explicite au lieu d'un plantage sur un historique court
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-20 07:52 (UTC+03:00) |
+| Autorisation | M. V. RASOARINIRINA, 2026-10-20 : « Vous êtes autorisé à corriger ce problème » (série courte, message au lieu d'un plantage, test, comportement normal inchangé) |
+| Fichiers | `dashboard/panel_quant.py` ; `tests/dashboard/test_panneau_streamlit.py` (+3 tests) |
+| Action | (1) sous `NB_MIN_BOUGIES_SYNTHESE` = 140 bougies (60 pour D8 + 60 train + 20 test), la synthèse D7 n'est plus appelée : message d'erreur explicite et bandeau d'avertissement permanent conservé ; (2) bloc D8 regroupé dans `afficher_demo_paper_trading`, qui affiche « Paper-trading D8 indisponible » quand aucune durée n'est valide (moins de 120 bougies) ; la vue portefeuille reste affichée. Aucune règle quantitative ni valeur de référence modifiée |
+| Pourquoi deux contrôles | le cas « curseur D8 vide » (< 120) n'était pas atteignable : la synthèse D7 plantait avant, sous 140 (JT-022) |
+| Commandes | `.venv\Scripts\python -m ruff check .` ; `.venv\Scripts\python -m pytest tests/dashboard -q --no-cov` ; `.venv\Scripts\python -m pytest -q` ; script de reproduction (pack réduit en mémoire) |
+| Résultats | ruff : aucune erreur ; tests du tableau de bord : 59 réussis ; suite complète : **481 réussis** (478 + 3), couverture 99,58 % ; reproduction : 100 et 119 bougies → deux messages, 120 et 139 → message D7 et D8 disponible (60), 140 et 1 000 → affichage normal, aucune exception |
+| Limite | entre 120 et 139 bougies, la légende D8 mentionne « le backtest affiché plus haut » alors qu'il est remplacé par le message |
+| Validation | aucun commit ; propositions « clé de cache » et « erreurs 500 » présentées, en attente d'accord |
+
+
+## JT-024 — Clé de cache par empreinte SHA-256, journalisation des erreurs 500, légende D8
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-20 08:01 (UTC+03:00) |
+| Autorisation | M. V. RASOARINIRINA, 2026-10-20 : clé de cache, erreurs 500, légende D8 entre 120 et 139 bougies ; aucun commit |
+| Fichiers | `dashboard/synthese.py` (`empreinte_bougies`), `dashboard/panel_quant.py`, `audit/logger.py` (`type_erreur` facultatif), `main.py` (middleware) ; tests : `tests/dashboard/test_synthese.py` (+4), `tests/dashboard/test_panneau_streamlit.py` (+1, 2 complétés), `audit/test_audit.py` (+5) |
+| Clé de cache | SHA-256 de tous les champs de chaque bougie de la fenêtre que la synthèse utilise (`bougies[-fenetre:]`) ; coût mesuré 5,5 ms pour 1 000 bougies. Tests : mêmes données → même clé ; bougie utilisée modifiée → clé différente ; bougie hors fenêtre → clé inchangée ; panneau relancé : calcul refait seulement quand une bougie utilisée change. Contre-épreuve (ancienne clé remise en mémoire) : ce dernier test échoue, comme attendu |
+| Erreurs 500 | exception non gérée : une ligne `requete_http` (statut 500, `type_erreur` = nom de la classe, chemin sans paramètres, durée, `id_execution`), puis l'exception est relancée. Ni message, ni trace, ni paramètres, ni corps de requête. La réponse 500 est produite hors du middleware : pas d'en-tête `X-Id-Execution` sur cette réponse |
+| Légende D8 | sans panneau risque affiché (120 à 139 bougies), la légende ne mentionne plus le backtest |
+| Commandes | `.venv\Scripts\python -m ruff check .` ; `.venv\Scripts\python -m pytest tests/dashboard audit -q --no-cov` ; `.venv\Scripts\python -m pytest -q` |
+| Résultats | ruff : aucune erreur ; tests ciblés : 81 réussis ; suite complète : **491 réussis** (481 + 10), couverture 99,64 % ; valeurs de référence du pack ES inchangées (tests de référence réussis) |
+| Non modifié | règles de trading, paramètres quantitatifs, dépendances, décisions en attente |
+| Validation | aucun commit ; diff présenté à M. V. RASOARINIRINA |
+
+
+## JT-025 — Analyse de conformité D2, D3, D4 aux critères du rapport d'audit (§5.2) et de l'offre technique
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-21 10:27 (UTC+03:00) |
+| Phase / objectif | Demande de M. V. RASOARINIRINA : état réalisé, incomplet, restant, améliorations ; lecture seule |
+| Sources | rapport d'audit §5.2 (critères D2, D3, D4), §2 (pile et patterns imposés) ; offre technique §2.4, §2.6, §2.7 ; `docs/decisions.md` |
+| Mesures | D2 incrémental sur le pack ES : 4 453 mises à jour, médiane 186 µs, maximum 1,47 ms (seuil 5 s) ; rapport D3 régénéré en mémoire : identique au fichier versionné hors date ; aucune source d'aléa dans les moteurs ; suite complète : 491 réussis, couverture 99,64 %, moteurs D2/D3/D4 à 99-100 % |
+| Écarts relevés | fenêtre 60/20 par défaut écrite dans `walk_forward_backtest` et `GET /backtest/{id}` (pas dans la configuration) ; panneau D7 en 60/20 et signal en 250/60 (deux taux de réussite affichés) ; perte globale et plafond d'exposition codés mais désactivés (D-028, V6) ; pas de dépôt de données branché sur l'API Data (seul le pack gelé) ; pas de paquet `dinika_contracts` partagé ; pandas-ta en version bêta (0.4.71b0) ; aucune trace par trade simulé ; branche sans dépôt distant (jamais poussée) ; 9 fichiers non commités |
+| Fichiers modifiés | ce journal seulement |
+| Statut | Analyse présentée ; aucune correction engagée |
+
+
+## JT-026 — Plan d'amélioration D2/D3/D4 sans décision de l'encadreur (proposé, non commencé)
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-21 11:04 (UTC+03:00) |
+| Demande | M. V. RASOARINIRINA : améliorer progressivement D2/D3/D4, d'abord ce qui ne demande aucune décision de l'encadreur ; plan d'abord, puis étape par étape |
+| Constats préalables (lecture seule) | tests de déterminisme et de reproductibilité du rapport déjà présents (`test_walk_forward_backtest_est_deterministe`, `test_le_rapport_est_reproductible_hors_date_de_generation`) ; API : période trop courte → 422 avec message clair ; rejet d'intégrité du pack levé mais non journalisé |
+| Étapes proposées | 0 sécuriser (commit + push, accord requis) ; 1 fenêtre 60/20 par défaut déplacée dans la configuration, valeur inchangée ; 2 journaliser les rejets d'intégrité ; 3 résumé des trades simulés en fin de backtest (format à choisir) ; 4 documentation des changements validés ; 5 (facultatif) référence « achat et conservation » dans le rapport D3, convention à choisir |
+| Exclu (décision ou autre piste) | D-023, D-003, D-020, D-007, grille, prix ajustés, D-028, D-031, plafonds, contrat v1.1, D-033 et dépendance `backtesting`, protocole du panneau (60/20 ou 250/60), `dinika_contracts`, API Data, stockage D8, version de pandas-ta |
+| Statut | **À valider** par M. V. RASOARINIRINA |
+
+
+## JT-027 — Plan d'amélioration : T1 à T4 réalisés (sans commit)
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-21 11:56 (UTC+03:00) |
+| Autorisation | M. V. RASOARINIRINA, 2026-10-21 : plan validé ; T0 (commit, push) bloqué jusqu'à confirmation ; T3 en option (b), une ligne par trade |
+| Suivi | `docs/suivi_ameliorations.md` (nouveau) : tâche, priorité, état, fichiers, vérifications, dépendances |
+| T1 | fenêtre 60/20 par défaut dans `config/instruments.py` (`TAILLE_TRAIN_DEFAUT`, `TAILLE_TEST_DEFAUT`), valeurs inchangées ; rapport D3 identique |
+| T2 | `rejet_integrite_pack` journalisé avant chaque refus du pack (3 motifs), sans chemin local ; +4 tests sur copies du pack |
+| T3 | `motif_sortie` dans chaque trade (lu par aucun calcul) ; `walk_forward_backtest_detaille` ; une ligne `trade_simule` par trade dans `GET` et `POST /backtest`. ES 250/60 : 90 lignes (40 take_profit, 49 stop, 1 stop_gap) + 1 position non clôturée ; 40/90 = 44,4 % = taux publié. Régression intermédiaire (décorateur de route déplacé par erreur, 4 tests en échec) détectée par les tests et corrigée |
+| T4 | README, `D3_processus.md`, `methodology.md` complétés |
+| Commandes | `.venv\Scripts\python -m ruff check .` ; `.venv\Scripts\python -m pytest -q` (avec `--durations=8` pour la dernière) |
+| Résultats | ruff : aucune erreur ; **504 tests réussis** en 2 min 01 s, couverture 99,65 % ; rapport D3 identique hors date ; paramètres de référence, règles de trading, dépendances et décisions en attente inchangés |
+| Restant | T0 (commit et push, confirmation requise) ; T5 (convention à choisir) |
+
+
+## JT-028 — Validation de T1 à T4 ; revue des fichiers avant commit ; T5 mis en attente
+| Champ | Contenu |
+|---|---|
+| Date et heure | 2026-10-21 12:01 (UTC+03:00) |
+| Décisions de M. V. RASOARINIRINA | T1 à T4 validés ; T5 en attente d'une règle de comparaison définie et validée ; aucun commit ni push avant confirmation explicite |
+| Vérifications (lecture seule) | 19 fichiers modifiés + 1 nouveau depuis `324c868` ; `config/instruments.py` et `backtest/simulator.py` : lignes ajoutées seulement ; aucun changement dans `indicators/`, `risk/`, `strategy/`, `services/`, `paper_trading/`, `fixtures/`, ni dans les fichiers de dépendances |
+| Fichiers modifiés | `docs/suivi_ameliorations.md` (bilan, T0 et T5) ; ce journal |
+
 ---
 
 ### État récapitulatif au 2026-10-18 13:45

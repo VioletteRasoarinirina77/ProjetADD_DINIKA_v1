@@ -127,6 +127,14 @@ class ParametresRisque(BaseModel):
         return self
 
 
+# Fenêtres walk-forward par défaut (protocole court) : `walk_forward_backtest`, `GET /backtest/{id}`
+# et le panneau D7.
+# Le protocole de référence du rapport D3 et du taux de réussite transmis à D6 reste 250/60
+# (`ParametresSignalQuantitatif`). Choisir entre les deux pour le panneau est une décision en attente.
+TAILLE_TRAIN_DEFAUT = 60
+TAILLE_TEST_DEFAUT = 20
+
+
 class ParametresSignalQuantitatif(BaseModel):
     """Paramètres des champs du contrat « Signal quantitatif » v1.1 (D-030), valeurs de travail à valider.
 

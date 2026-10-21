@@ -33,9 +33,9 @@ Docker : `docker compose up --build` (HTTP) ou `docker compose -f docker-compose
 | D2 indicateurs | `indicators/` | SMA, EMA, RSI, MACD, ATR en batch **et** en incrémental à coût constant (< 5 s) ; recoupement avec le CSV de la Piste Data |
 | D3 walk-forward | `backtest/`, `strategy/` | Fenêtres [train][test] ; calibration du multiplicateur ATR sur train seulement ; résultat issu des seules fenêtres test ; déterministe ; rapport reproductible |
 | D4 risque | `risk/` | Taille en **entier** de contrats ; stop-loss / take-profit par ATR ; perte maximale **par trade** (1 % nominal, voir D-021) ; plafond d'exposition par trade et perte maximale globale (D-028), tous deux désactivés par défaut ; plafond par portefeuille (`paper_trading/portfolio.py`, valeur provisoire) ; paramètres de risque dans `config/` |
-| D7 panneau | `dashboard/` | Synthèse < 3 s (mesurée sur le pack réel) ; bandeau d'avertissement en haut de page ; origine des données affichée |
+| D7 panneau | `dashboard/` | Synthèse < 3 s (mesurée sur le pack réel) ; bandeau d'avertissement en haut de page ; origine des données affichée ; synthèse en cache, recalculée dès qu'une bougie utilisée change (empreinte SHA-256) ; message explicite au lieu d'une erreur sur un historique trop court |
 | D8 paper-trading | `paper_trading/` | Journal horodaté ; courbe de capital ; zone hors-échantillon étanche ; aucun ordre réel |
-| Transverse | `audit/`, `integration/`, `main.py` | Journal d'audit JSON ; SHA-256 du dataset vérifié avant tout calcul ; clés en variables d'environnement |
+| Transverse | `audit/`, `integration/`, `main.py` | Journal d'audit JSON avec identifiant d'exécution ; SHA-256 du dataset vérifié avant tout calcul ; clés en variables d'environnement |
 
 Architecture détaillée : `docs/architecture.md`. Méthodologie : `docs/methodology.md`.
 
@@ -55,6 +55,18 @@ SHA-256 `23af73a8a6160b45ead19c53503bf5ef56b1a010a63535297eecbc4b1dbb83ac`.
 - GOLD ne dispose d'aucun pack réel : il n'existe qu'en fixtures synthétiques et n'est jamais présenté comme réel.
   L'API le refuse (HTTP 403) sauf si `DINIKA_AUTORISER_SYNTHETIQUE=1` (D-025).
 - Le flux incrémental D2 refuse une bougie déjà vue, plus ancienne ou d'un autre instrument (D-026).
+
+Journal d'audit (`logs/audit.jsonl`, une ligne JSON par événement, en ajout seulement) :
+
+- chaque ligne porte un `id_execution` ; une requête HTTP est une exécution, et l'identifiant est renvoyé dans
+  l'en-tête `X-Id-Execution` (un appelant peut fournir le sien : lettres, chiffres, `-` et `_`, 64 caractères au plus) ;
+- un refus du pack est tracé avant l'erreur (`rejet_integrite_pack` : motif, nom du fichier, empreintes attendue et
+  obtenue ; jamais de chemin local) ;
+- `GET /backtest/{instrument}` et `POST /backtest` écrivent une ligne `trade_simule` par trade de la zone TEST
+  (entrée, sortie, `motif_sortie` = `stop`, `stop_gap` ou `take_profit`, taille, PnL), plus une ligne pour la position
+  éventuellement non clôturée en fin de données ;
+- une erreur interne (HTTP 500) est tracée avec son statut et le seul nom du type d'erreur : jamais le message, la
+  trace, les paramètres ni le contenu de la requête.
 
 ## 4. Résultats de référence (pack réel ES v1.0)
 

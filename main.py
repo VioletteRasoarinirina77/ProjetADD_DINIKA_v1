@@ -34,10 +34,12 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
-from audit.logger import journaliser_decision, journaliser_requete
-from backtest.walk_forward import walk_forward_backtest
+from audit.logger import execution, journaliser_decision, journaliser_requete
+from backtest.walk_forward import walk_forward_backtest, walk_forward_backtest_detaille
 from config.instruments import (
     INSTRUMENTS,
+    TAILLE_TEST_DEFAUT,
+    TAILLE_TRAIN_DEFAUT,
     VARIABLE_ENV_SYNTHETIQUE,
     OrigineDonnees,
     instruments_avec_donnees_reelles,
@@ -86,6 +88,8 @@ app = FastAPI(
     version="0.1.0",
 )
 
+EN_TETE_ID_EXECUTION = "X-Id-Execution"  # identifiant de corrélation d'une requête (A9)
+
 
 @app.middleware("http")
 async def middleware_journal_audit(request: Request, call_next):
@@ -98,20 +102,40 @@ async def middleware_journal_audit(request: Request, call_next):
     - durée d'exécution.
 
     Répond à l'exigence de journal d'audit du projet.
+
+    Chaque requête est une exécution (A9) : la ligne de la requête et celles des décisions qu'elle
+    produit partagent un `id_execution`, renvoyé dans l'en-tête `X-Id-Execution`. Un appelant
+    (D6, D7) peut fournir le sien dans ce même en-tête pour relier ses propres journaux.
+
+    Une exception interne non gérée est journalisée (statut 500, nom de sa classe seulement, sans message,
+    trace, paramètres ni contenu de la requête), puis propagée telle quelle : le serveur produit la
+    réponse 500 comme avant, en dehors de ce middleware, donc sans en-tête `X-Id-Execution`.
     """
     debut = time.perf_counter()
 
-    reponse = await call_next(request)
+    with execution(request.headers.get(EN_TETE_ID_EXECUTION)) as id_execution:
+        try:
+            reponse = await call_next(request)
+        except Exception as erreur:
+            journaliser_requete(
+                request.method,
+                request.url.path,
+                500,
+                (time.perf_counter() - debut) * 1000,
+                type_erreur=type(erreur).__name__,
+            )
+            raise
 
-    duree_ms = (time.perf_counter() - debut) * 1000
+        duree_ms = (time.perf_counter() - debut) * 1000
 
-    journaliser_requete(
-        request.method,
-        request.url.path,
-        reponse.status_code,
-        duree_ms,
-    )
+        journaliser_requete(
+            request.method,
+            request.url.path,
+            reponse.status_code,
+            duree_ms,
+        )
 
+    reponse.headers[EN_TETE_ID_EXECUTION] = id_execution
     return reponse
 
 
@@ -535,14 +559,57 @@ def ingerer_bougie(
 # D3 : WALK-FORWARD BACKTEST
 # ---------------------------------------------------------------------------
 
+def _journaliser_trades_backtest(
+    instrument_id: str, trades: list[dict], position_ouverte: dict | None, id_backtest: str | None = None
+) -> None:
+    """Une ligne `trade_simule` par trade de la zone TEST : entrée, sortie, motif, taille, résultat.
+
+    La position éventuellement restée ouverte en fin de données (non comptée, D-007) a sa propre ligne,
+    avec le motif « non_cloturee_fin_des_donnees » et sans sortie.
+    """
+    commun = {"id_backtest": id_backtest} if id_backtest else {}
+    for numero, trade in enumerate(trades, start=1):
+        journaliser_decision(
+            "trade_simule",
+            instrument_id,
+            {
+                **commun,
+                "numero": numero,
+                "entree_ts": trade["entree_ts"],
+                "prix_entree": round(trade["prix_entree"], 4),
+                "sortie_ts": trade["sortie_ts"],
+                "prix_sortie": round(trade["prix_sortie"], 4),
+                "motif_sortie": trade["motif_sortie"],
+                "taille": trade["taille"],
+                "pnl_dollars": round(trade["pnl_dollars"], 2),
+            },
+        )
+    if position_ouverte is not None:
+        journaliser_decision(
+            "trade_simule",
+            instrument_id,
+            {
+                **commun,
+                "numero": len(trades) + 1,
+                "entree_ts": position_ouverte["entree_ts"],
+                "prix_entree": round(position_ouverte["prix_entree"], 4),
+                "sortie_ts": None,
+                "prix_sortie": None,
+                "motif_sortie": "non_cloturee_fin_des_donnees",
+                "taille": position_ouverte["taille"],
+                "pnl_dollars": None,
+            },
+        )
+
+
 @app.get(
     "/backtest/{instrument_id}",
     response_model=ValidationBacktest,
 )
 def obtenir_backtest(
     instrument_id: str,
-    taille_train: int = 60,
-    taille_test: int = 20,
+    taille_train: int = TAILLE_TRAIN_DEFAUT,
+    taille_test: int = TAILLE_TEST_DEFAUT,
     capital_virtuel: float | None = None,
 ) -> ValidationBacktest:
     """Exécute le backtest walk-forward sur les données disponibles.
@@ -558,7 +625,7 @@ def obtenir_backtest(
     try:
         bougies = obtenir_bougies(instrument_id)
 
-        resultat = walk_forward_backtest(
+        resultat, trades, position_ouverte = walk_forward_backtest_detaille(
             bougies,
             instrument_id,
             taille_train,
@@ -575,6 +642,7 @@ def obtenir_backtest(
             detail=str(erreur),
         ) from erreur
 
+    _journaliser_trades_backtest(instrument_id, trades, position_ouverte)
     journaliser_decision(
         "validation_backtest",
         instrument_id,
@@ -888,7 +956,7 @@ def lancer_backtest(demande: DemandeBacktest) -> RapportBacktest:
         and (demande.fin is None or b.timestamp <= demande.fin)
     ]
     try:
-        resultat = walk_forward_backtest(
+        resultat, trades, position_ouverte = walk_forward_backtest_detaille(
             bougies, demande.instrument_id, taille_train, taille_test, demande.capital_virtuel
         )
     except ValueError as erreur:
@@ -906,6 +974,7 @@ def lancer_backtest(demande: DemandeBacktest) -> RapportBacktest:
     while len(_rapports_backtest) > NB_RAPPORTS_BACKTEST_CONSERVES:
         _rapports_backtest.pop(next(iter(_rapports_backtest)))
 
+    _journaliser_trades_backtest(demande.instrument_id, trades, position_ouverte, rapport.id_backtest)
     journaliser_decision(
         "backtest_lance",
         demande.instrument_id,

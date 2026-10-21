@@ -192,10 +192,12 @@ def simuler_trades_detaille(
                         stop_loss,
                         float(ouvertures[i + 1]),
                     )
+                    motif_sortie = "stop_gap" if prix_sortie < stop_loss else "stop"
                 else:
                     # Take-profit toujours exécuté AU prix du take-profit, même si la bougie ouvre
                     # au-dessus : hypothèse prudente, on ne comptabilise pas de gain de gap.
                     prix_sortie = take_profit
+                    motif_sortie = "take_profit"
 
                 pnl_points = (
                     prix_sortie
@@ -218,6 +220,9 @@ def simuler_trades_detaille(
                         "pnl_points": pnl_points,
                         "taille": taille_position,
                         "pnl_dollars": pnl_dollars,
+                        # Traçabilité seulement (aucun calcul ne le lit) : « stop », « stop_gap »
+                        # (exécuté à l'Open, sous le stop) ou « take_profit ».
+                        "motif_sortie": motif_sortie,
                     }
                 )
 

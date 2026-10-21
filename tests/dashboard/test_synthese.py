@@ -11,6 +11,7 @@ from dashboard.synthese import (
     BANDEAU_AVERTISSEMENT,
     SEUIL_SYNTHESE_SECONDES,
     construire_synthese_panneau_risque,
+    empreinte_bougies,
     expliquer_taille_nulle,
     libelle_origine_donnees,
 )
@@ -178,3 +179,45 @@ def test_synthese_sur_le_pack_reel_es_sous_le_seuil_cdc_de_3_secondes(bougies_pa
     assert synthese.origine_donnees is OrigineDonnees.REEL_GELE
     assert synthese.duree_calcul_secondes < SEUIL_SYNTHESE_SECONDES
     assert 0.0 <= synthese.drawdown_max <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Clé de cache du panneau D7 : empreinte des bougies réellement utilisées
+# ---------------------------------------------------------------------------
+
+
+def _avec_une_bougie_modifiee(bougies: list[Bougie], indice: int) -> list[Bougie]:
+    """Copie de la série où le Close d'UNE bougie change (reste entre son plus bas et son plus haut)."""
+    copie = list(bougies)
+    bougie = copie[indice]
+    nouveau_close = bougie.low if bougie.close != bougie.low else bougie.high
+    copie[indice] = bougie.model_copy(update={"close": nouveau_close})
+    return copie
+
+
+def test_memes_donnees_meme_empreinte():
+    """Deux chargements distincts du même fichier : objets différents, contenu identique."""
+    premiere, seconde = _bougies("bougies_gold_300h.json"), _bougies("bougies_gold_300h.json")
+    assert empreinte_bougies(premiere, 200) == empreinte_bougies(seconde, 200)
+    assert empreinte_bougies(premiere) == empreinte_bougies(seconde)
+
+
+def test_une_bougie_utilisee_modifiee_au_milieu_change_l_empreinte():
+    bougies = _bougies("bougies_gold_300h.json")
+    modifiee = _avec_une_bougie_modifiee(bougies, 150)  # dans les 200 dernières (indices 100 à 299)
+    assert empreinte_bougies(modifiee, 200) != empreinte_bougies(bougies, 200)
+    assert empreinte_bougies(modifiee) != empreinte_bougies(bougies)
+
+
+def test_une_bougie_hors_de_la_fenetre_utilisee_ne_change_pas_l_empreinte():
+    bougies = _bougies("bougies_gold_300h.json")
+    modifiee = _avec_une_bougie_modifiee(bougies, 50)  # avant les 200 dernières : jamais lue par la synthèse
+    assert empreinte_bougies(modifiee, 200) == empreinte_bougies(bougies, 200)
+
+
+def test_l_empreinte_tient_compte_de_tous_les_champs_et_du_nombre_de_bougies():
+    bougies = _bougies("bougies_gold_300h.json")
+    volume_modifie = list(bougies)
+    volume_modifie[150] = bougies[150].model_copy(update={"volume": bougies[150].volume + 1})
+    assert empreinte_bougies(volume_modifie) != empreinte_bougies(bougies)
+    assert empreinte_bougies(bougies, 200)[0] == 200

@@ -34,7 +34,13 @@ import pandas as pd
 from backtest.equity import courbe_equity
 from backtest.metrics import calculer_metriques
 from backtest.simulator import simuler_trades, simuler_trades_detaille
-from config.instruments import ParametresRisque, obtenir_config, resoudre_capital_virtuel
+from config.instruments import (
+    TAILLE_TEST_DEFAUT,
+    TAILLE_TRAIN_DEFAUT,
+    ParametresRisque,
+    obtenir_config,
+    resoudre_capital_virtuel,
+)
 from contracts.schemas import Bougie, ProtocoleValidation, ValidationBacktest
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
 from strategy.rules import ajouter_signaux, generer_signaux_entree
@@ -180,11 +186,31 @@ def valider_parametres_backtest(
 def walk_forward_backtest(
     bougies: list[Bougie],
     instrument_id: str,
-    taille_train: int = 60,
-    taille_test: int = 20,
+    taille_train: int = TAILLE_TRAIN_DEFAUT,
+    taille_test: int = TAILLE_TEST_DEFAUT,
     capital_virtuel: float | None = None,
 ) -> ValidationBacktest:
-    """Point d'entrée principal du backtest walk-forward D3.
+    """Point d'entrée principal du backtest walk-forward D3 : métriques de la zone TEST.
+
+    Voir `walk_forward_backtest_detaille` pour les étapes et les trades eux-mêmes.
+    """
+    metriques, _, _ = walk_forward_backtest_detaille(
+        bougies, instrument_id, taille_train, taille_test, capital_virtuel
+    )
+    return metriques
+
+
+def walk_forward_backtest_detaille(
+    bougies: list[Bougie],
+    instrument_id: str,
+    taille_train: int = TAILLE_TRAIN_DEFAUT,
+    taille_test: int = TAILLE_TEST_DEFAUT,
+    capital_virtuel: float | None = None,
+) -> tuple[ValidationBacktest, list[dict], dict | None]:
+    """Backtest walk-forward D3 : métriques, trades de la zone TEST et position restée ouverte (ou None).
+
+    Les trades et la position servent à la traçabilité (journal d'audit) ; les métriques sont exactement
+    celles de `walk_forward_backtest`.
 
     Étapes :
 
@@ -250,7 +276,7 @@ def walk_forward_backtest(
             )
         return multiplicateur_par_fenetre[-1]
 
-    trades_test, _position_ouverte_fin = simuler_trades_detaille(
+    trades_test, position_ouverte_fin = simuler_trades_detaille(
         zone_test,
         instrument_id,
         capital_virtuel,
@@ -270,7 +296,7 @@ def walk_forward_backtest(
         debut_test=zone_test.index[0],
         fin_test=zone_test.index[-1],
     )
-    return metriques
+    return metriques, trades_test, position_ouverte_fin
 
 
 if __name__ == "__main__":
@@ -297,8 +323,8 @@ if __name__ == "__main__":
     resultat = walk_forward_backtest(
         bougies,
         "GOLD",
-        taille_train=60,
-        taille_test=20,
+        taille_train=TAILLE_TRAIN_DEFAUT,
+        taille_test=TAILLE_TEST_DEFAUT,
     )
 
     print(

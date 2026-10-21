@@ -11,6 +11,7 @@ Ici, tout est calculable et testable sans interface. `panel_quant.py` se
 contente d'afficher ce que ce module produit.
 """
 
+import hashlib
 import time
 
 from pydantic import BaseModel
@@ -55,6 +56,23 @@ class SynthesePanneauRisque(BaseModel):
     duree_calcul_secondes: float
     explication_taille_nulle: str | None = None
     bandeau_avertissement: str = BANDEAU_AVERTISSEMENT
+
+
+CHAMPS_BOUGIE = tuple(Bougie.model_fields)
+
+
+def empreinte_bougies(bougies: list[Bougie], fenetre_max_bougies: int | None = None) -> tuple[int, str]:
+    """Empreinte SHA-256 de la partie de la série que `construire_synthese_panneau_risque` utilise.
+
+    Sert de clé de cache au panneau D7 : tous les champs de chaque bougie de la fenêtre utilisée
+    entrent dans le calcul, donc une bougie modifiée au milieu de la série change l'empreinte ; une
+    bougie hors de la fenêtre (non utilisée) ne la change pas. Coût mesuré : environ 5 ms pour 1 000 bougies.
+    """
+    serie = bougies[-fenetre_max_bougies:] if fenetre_max_bougies is not None else bougies
+    hachage = hashlib.sha256()
+    for bougie in serie:
+        hachage.update(repr(tuple(getattr(bougie, champ) for champ in CHAMPS_BOUGIE)).encode())
+    return len(serie), hachage.hexdigest()
 
 
 def libelle_origine_donnees(instrument_id: str) -> str:

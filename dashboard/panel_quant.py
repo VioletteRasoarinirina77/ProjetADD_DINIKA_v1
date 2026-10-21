@@ -40,6 +40,8 @@ import streamlit as st
 
 from config.instruments import (
     INSTRUMENTS,
+    TAILLE_TEST_DEFAUT,
+    TAILLE_TRAIN_DEFAUT,
     OrigineDonnees,
     instruments_avec_donnees_reelles,
     obtenir_config,
@@ -48,9 +50,12 @@ from config.instruments import (
 from contracts.schemas import Bougie, NiveauRisque
 from dashboard.alertes import NiveauAlerte, generer_alertes
 from dashboard.synthese import (
+    BANDEAU_AVERTISSEMENT,
     FENETRE_MAX_BOUGIES_PACK,
+    TAILLE_HORS_ECHANTILLON_PANNEAU,
     SynthesePanneauRisque,
     construire_synthese_panneau_risque,
+    empreinte_bougies,
 )
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
 from integration import source_pack
@@ -64,6 +69,11 @@ SOURCE_PACK = "Pack réel gelé v1.0 (SHA-256 vérifié)"
 # Sur le pack réel (4453 bougies), le walk-forward complet dépasse le seuil CDC de 3 s : le panneau
 # travaille sur les dernières bougies (~4 ans de séances). Limite affichée à l'écran (D-011).
 FENETRE_PANNEAU_PACK = FENETRE_MAX_BOUGIES_PACK
+# Durées proposées pour la démonstration D8 : 60 = réglage historique du panneau ; 250 et 500 ≈ 1 et 2 ans.
+DUREES_HORS_ECHANTILLON_D8 = (TAILLE_HORS_ECHANTILLON_PANNEAU, 250, 500)
+# Minimum pour la synthèse D7 : les bougies réservées à D8, puis une fenêtre walk-forward (train + test par
+# défaut, définis dans la configuration). En dessous, walk_forward_backtest lève une ValueError.
+NB_MIN_BOUGIES_SYNTHESE = TAILLE_HORS_ECHANTILLON_PANNEAU + TAILLE_TRAIN_DEFAUT + TAILLE_TEST_DEFAUT
 
 FIXTURES_PAR_INSTRUMENT = {
     "GOLD": "backtest/bougies_gold_300h.json",
@@ -152,7 +162,7 @@ def charger_bougies_pack(instrument_id: str) -> list[Bougie]:
 @st.cache_data(show_spinner="Calcul de la synthèse (D2, D3, D4)…", max_entries=32)
 def _synthese_en_cache(
     instrument_id: str,
-    empreinte_bougies: tuple,
+    cle_bougies: tuple,
     donnees_issues_du_pack: bool,
     capital_virtuel: float | None,
     fenetre_max_bougies: int | None,
@@ -160,8 +170,8 @@ def _synthese_en_cache(
 ) -> SynthesePanneauRisque:
     """Synthèse mise en cache : Streamlit réexécute tout le script à chaque action de l'utilisateur.
 
-    `_bougies` (préfixe « _ ») n'est pas haché ; la clé du cache est `empreinte_bougies`, qui change
-    dès que la série change (nombre de bougies, premier et dernier horodatage, dernier Close).
+    `_bougies` (préfixe « _ ») n'est pas haché ; la clé du cache est `cle_bougies`, calculée par
+    `dashboard.synthese.empreinte_bougies`, qui change dès qu'une bougie utilisée change.
     """
     return construire_synthese_panneau_risque(
         instrument_id,
@@ -172,12 +182,12 @@ def _synthese_en_cache(
     )
 
 
-def empreinte(bougies: list[Bougie]) -> tuple:
-    """Clé de cache d'une série de bougies (voir `_synthese_en_cache`)."""
-    if not bougies:
-        return (0,)
-    premiere, derniere = bougies[0], bougies[-1]
-    return (len(bougies), premiere.timestamp.isoformat(), derniere.timestamp.isoformat(), derniere.close)
+def libelle_duree_d8(nb_bougies: int) -> str:
+    """Libellé du réglage D8 : « 250 bougies (≈ 1 an) » (≈ 250 séances par an)."""
+    annees = nb_bougies // 250
+    if annees == 0:
+        return f"{nb_bougies} bougies"
+    return f"{nb_bougies} bougies (≈ {annees} an{'s' if annees > 1 else ''})"
 
 
 # =============================================================================
@@ -204,7 +214,7 @@ def afficher_panneau_risque_quant(
     debut = time.perf_counter()
     synthese = _synthese_en_cache(
         instrument_id,
-        empreinte(bougies),
+        empreinte_bougies(bougies, fenetre_max_bougies),
         donnees_issues_du_pack,
         capital_virtuel,
         fenetre_max_bougies,
@@ -300,6 +310,74 @@ def afficher_panneau_risque_quant(
     )
 
 
+def afficher_demo_paper_trading(
+    instrument_id: str, bougies: list[Bougie], capital_virtuel: float, backtest_affiche: bool = True
+) -> None:
+    """Démonstration D8 : réglage de la période simulée, puis résultat de la simulation hors-échantillon.
+
+    D8 rejoue tout l'historique chargé : il calibre k ATR sur la partie ancienne et ne simule que sur les
+    N bougies les plus récentes. Une durée n'est proposée que si elle laisse au moins la moitié de la
+    série pour la calibration ; si aucune ne convient, un message remplace la simulation.
+    `backtest_affiche` : faux quand le panneau risque est remplacé par un message (historique trop court) ;
+    la légende ne compare alors plus la période D8 à un backtest absent.
+    """
+    durees_possibles = [n for n in DUREES_HORS_ECHANTILLON_D8 if n <= len(bougies) // 2]
+    if not durees_possibles:
+        duree_min = DUREES_HORS_ECHANTILLON_D8[0]
+        st.warning(
+            f"Paper-trading D8 indisponible : {len(bougies)} bougies chargées, il en faut au moins "
+            f"{2 * duree_min} pour simuler {duree_min} bougies tout en gardant une période de calibration "
+            "au moins aussi longue."
+        )
+        return
+    taille_hors_echantillon = st.select_slider(
+        "Période simulée par D8 (bougies les plus récentes, hors-échantillon)",
+        options=durees_possibles,
+        value=durees_possibles[0],
+        format_func=libelle_duree_d8,
+    )
+    resultat_pt = simuler_paper_trading_hors_echantillon(
+        bougies,
+        instrument_id,
+        taille_hors_echantillon=taille_hors_echantillon,
+        capital_initial=capital_virtuel,
+    )
+    debut_zone = resultat_pt.debut_zone_hors_echantillon
+    if not backtest_affiche:
+        comparaison = ""
+    elif taille_hors_echantillon <= TAILLE_HORS_ECHANTILLON_PANNEAU:
+        comparaison = "Ces données n'ont pas servi au backtest walk-forward affiché plus haut."
+    else:
+        comparaison = (
+            f"Au-delà de {TAILLE_HORS_ECHANTILLON_PANNEAU} bougies, cette période recouvre en partie "
+            "celle du backtest affiché plus haut "
+            "(sans effet sur D8, qui n'utilise que sa propre calibration)."
+        )
+    st.caption(
+        f"Zone hors-échantillon : du {debut_zone:%d/%m/%Y} au {bougies[-1].timestamp:%d/%m/%Y} ; "
+        f"k ATR = {resultat_pt.multiplicateur_atr_utilise} calibré uniquement sur les bougies antérieures. "
+        + comparaison
+    )
+    if resultat_pt.journal:
+        debut_pt = min(t.entree_ts for t in resultat_pt.journal)
+        points_pt = [(debut_pt, resultat_pt.capital_initial)] + [
+            (t.sortie_ts, t.capital_apres) for t in resultat_pt.journal
+        ]
+        st.altair_chart(graphique_capital(points_pt, "Date de sortie des trades"), use_container_width=True)
+        variation = resultat_pt.capital_final - resultat_pt.capital_initial
+        st.metric("Capital final", f"${resultat_pt.capital_final:,.2f}", delta=f"{variation:+,.2f} $")
+        st.dataframe(pd.DataFrame([t.model_dump() for t in resultat_pt.journal]))
+    else:
+        # Une courbe plate sur un seul point n'apprend rien : on dit explicitement ce qui s'est passé.
+        st.info(
+            f"Aucun trade complet sur les {taille_hors_echantillon} dernières bougies "
+            "(zone hors-échantillon) : aucune entrée n'a été "
+            "suivie d'une sortie par stop-loss ou take-profit sur cette période. Le capital virtuel reste à "
+            f"{resultat_pt.capital_initial:,.0f} $. Ce résultat est normal sur une période courte ; il ne "
+            "constitue ni un gain ni une perte."
+        )
+
+
 # =============================================================================
 # BLOC 2 -- démonstration élargie (sélecteur, D8, vue portefeuille).
 # PAS "ton panneau" au sens strict -- du travail commun (D7/D8, Sprint 3),
@@ -340,42 +418,32 @@ capital_virtuel = st.number_input(
 utilise_le_pack = source == SOURCE_PACK
 bougies = charger_bougies_pack(instrument_id) if utilise_le_pack else charger_bougies(instrument_id)
 fenetre = FENETRE_PANNEAU_PACK if utilise_le_pack else None
-bougies_demo = bougies[-fenetre:] if fenetre else bougies
 
-afficher_panneau_risque_quant(
-    instrument_id,
-    bougies,
-    donnees_issues_du_pack=utilise_le_pack,
-    capital_virtuel=capital_virtuel,
-    fenetre_max_bougies=fenetre,
-)
+nb_bougies_synthese = len(bougies[-fenetre:] if fenetre else bougies)
+synthese_affichee = nb_bougies_synthese >= NB_MIN_BOUGIES_SYNTHESE
+if not synthese_affichee:
+    # Sans ce contrôle, walk_forward_backtest lève une ValueError et toute la page plante.
+    st.warning(BANDEAU_AVERTISSEMENT)  # bandeau permanent (CDC), normalement affiché par le panneau
+    st.error(
+        f"Historique trop court pour le panneau risque de {instrument_id} : {nb_bougies_synthese} "
+        f"bougies chargées, il en faut au moins {NB_MIN_BOUGIES_SYNTHESE} "
+        f"({TAILLE_HORS_ECHANTILLON_PANNEAU} réservées au paper-trading D8, puis "
+        f"{TAILLE_TRAIN_DEFAUT + TAILLE_TEST_DEFAUT} pour une fenêtre walk-forward de "
+        f"{TAILLE_TRAIN_DEFAUT} + {TAILLE_TEST_DEFAUT}). Aucun résultat n'est calculé sur un historique "
+        "aussi court."
+    )
+else:
+    afficher_panneau_risque_quant(
+        instrument_id,
+        bougies,
+        donnees_issues_du_pack=utilise_le_pack,
+        capital_virtuel=capital_virtuel,
+        fenetre_max_bougies=fenetre,
+    )
 
 st.divider()
 st.subheader("Démonstration — Paper-trading (D8, travail commun)")
-resultat_pt = simuler_paper_trading_hors_echantillon(
-    bougies_demo, instrument_id, taille_hors_echantillon=60, capital_initial=capital_virtuel
-)
-st.caption(
-    f"Zone hors-échantillon : à partir du {resultat_pt.debut_zone_hors_echantillon} "
-    "— données jamais vues par le backtest walk-forward ci-dessus."
-)
-if resultat_pt.journal:
-    debut_pt = min(t.entree_ts for t in resultat_pt.journal)
-    points_pt = [(debut_pt, resultat_pt.capital_initial)] + [
-        (t.sortie_ts, t.capital_apres) for t in resultat_pt.journal
-    ]
-    st.altair_chart(graphique_capital(points_pt, "Date de sortie des trades"), use_container_width=True)
-    variation = resultat_pt.capital_final - resultat_pt.capital_initial
-    st.metric("Capital final", f"${resultat_pt.capital_final:,.2f}", delta=f"{variation:+,.2f} $")
-    st.dataframe(pd.DataFrame([t.model_dump() for t in resultat_pt.journal]))
-else:
-    # Une courbe plate sur un seul point n'apprend rien : on dit explicitement ce qui s'est passé.
-    st.info(
-        "Aucun trade complet sur les 60 dernières bougies (zone hors-échantillon) : aucune entrée n'a été "
-        "suivie d'une sortie par stop-loss ou take-profit sur cette période. Le capital virtuel reste à "
-        f"{resultat_pt.capital_initial:,.0f} $. Ce résultat est normal sur une période courte ; il ne "
-        "constitue ni un gain ni une perte."
-    )
+afficher_demo_paper_trading(instrument_id, bougies, capital_virtuel, backtest_affiche=synthese_affichee)
 
 st.divider()
 st.subheader("Démonstration — Vue portefeuille (D4/D7, travail commun)")

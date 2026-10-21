@@ -370,3 +370,26 @@ commission non nulle. **Valeur à fixer** par l'encadreur (tarif du courtier sim
 `GET /backtest/{instrument}` (60/20 par défaut) est conservé pour compatibilité. La fenêtre de 1 000 bougies est définie
 une seule fois (`dashboard/synthese.py::FENETRE_MAX_BOUGIES_PACK`).
 **Tests.** `tests/test_api_routes_offre.py` (23 tests : valeurs identiques aux modules, périodes, erreurs 403/404/422).
+
+## D-033 — Moteur de backtesting développé en interne ; backtesting.py et vectorbt non retenus (point d'audit A8, à valider par l'encadreur)
+*2026-10-20 (UTC+3), Piste Quant. **Statut : en attente de validation par l'encadreur** (arbitrage prévu par l'offre
+technique). Aucun changement de code.*
+**Constat.** L'offre technique (§2.6, tableau des outils) indique pour le backtesting « backtesting.py / vectorbt
+(arbitré en Sprint 0) ». Cet arbitrage n'était tracé nulle part. Aucun module ni test n'importe `backtesting` ou
+`vectorbt` ; pourtant `backtesting==0.6.6` figure dans `requirements-core.txt` (installé par la CI et l'image Docker) et
+`vectorbt` dans `requirements-vectorbt.txt` (jamais installé).
+**Décision proposée.** Le backtest est un simulateur interne écrit avec pandas et NumPy (`backtest/simulator.py`,
+`backtest/walk_forward.py`, `backtest/metrics.py`, `backtest/equity.py`), réutilisé par D8. Raison : chaque règle dont
+dépend un chiffre du rapport est écrite explicitement, documentée ici et testée, au lieu de dépendre des conventions
+internes d'une bibliothèque :
+- calibration du multiplicateur ATR sur TRAIN seulement, zone TEST continue (D-023) ;
+- taille en contrats entiers sur le capital courant, multiplicateur du contrat (D4, D-012) ;
+- prix de sortie au stop, au take-profit ou à l'Open en cas de gap, bougie d'entrée testée (D-017, D-020) ;
+- spread et commission par contrat (D-031), coupe-circuit de perte globale (D-028) ;
+- Sharpe journalier √252 et drawdown sur l'equity en dollars (D-009) ;
+- même moteur pour D3 et le paper-trading D8 (D-022).
+**Effet.** Aucun sur les résultats. Le mémoire (§4.3.2) présente déjà ce choix.
+**Proposition (non appliquée).** Retirer `backtesting==0.6.6` de `requirements-core.txt` ; conserver
+`requirements-vectorbt.txt` comme option documentée ou le supprimer. Décision de M. V. RASOARINIRINA (2026-10-20) :
+ne rien retirer avant la validation de l'encadreur ; analyse des conséquences du retrait dans JT-019.
+**Preuve.** recherche `^(from|import) (backtesting|vectorbt)` dans le dépôt (hors `.venv`) : aucun résultat.
