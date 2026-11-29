@@ -166,6 +166,9 @@ class InstrumentConfig(BaseModel):
 
     instrument_id: str
 
+    # Nom affiché par les interfaces (D7, React). Purement descriptif.
+    libelle: str | None = None
+
     indicateurs: ParametresIndicateurs = Field(
         default_factory=ParametresIndicateurs
     )
@@ -185,6 +188,10 @@ class InstrumentConfig(BaseModel):
     # en plus du spread. 0 par défaut : résultats de référence inchangés tant que l'encadreur ne fixe pas
     # la valeur. Le PnL en points (taux de réussite) n'en dépend pas : il mesure la qualité du signal.
     commission_par_contrat_dollars: float = Field(0.0, ge=0)
+
+    # Plus petit écart de prix négociable (D-045). La distance du stop est arrondie à un nombre entier de
+    # ticks, vers le haut : le risque engagé ne dépasse jamais la limite par trade. None = pas d'arrondi.
+    taille_tick: float | None = Field(None, gt=0)
 
     sources: list[SourceDonnees]
 
@@ -208,6 +215,9 @@ class InstrumentConfig(BaseModel):
     # refuse aussi un pack dont le CSV ET le manifest auraient été modifiés ensemble. Une nouvelle version
     # du dataset exige donc une modification explicite (et tracée) de cette valeur. None = aucun pack réel.
     sha256_dataset_attendu: str | None = None
+    # Autres versions gelées acceptées, par numéro de version du manifest (D-039). Une version absente de ce
+    # dictionnaire reste contrôlée contre `sha256_dataset_attendu`, donc refusée si son CSV diffère.
+    sha256_autres_versions: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def une_seule_source_primaire(self):
@@ -243,7 +253,9 @@ class InstrumentConfig(BaseModel):
 INSTRUMENTS: dict[str, InstrumentConfig] = {
     "GOLD": InstrumentConfig(
         instrument_id="GOLD",
+        libelle="Or — COMEX GC (synthétique)",
         multiplicateur_contrat=100.0,
+        taille_tick=0.10,  # COMEX GC : 0,10 $ l'once
         timeframe_defaut="1h",
         spread_points=0.30,
 
@@ -276,7 +288,9 @@ INSTRUMENTS: dict[str, InstrumentConfig] = {
 
     "ES": InstrumentConfig(
         instrument_id="ES",
+        libelle="E-mini S&P 500 — CME",
         multiplicateur_contrat=50.0,
+        taille_tick=0.25,  # CME ES : 0,25 point = 12,50 $ par contrat
         timeframe_defaut="1D",
         spread_points=0.50,
 
@@ -303,7 +317,20 @@ INSTRUMENTS: dict[str, InstrumentConfig] = {
             pourcentage_risque_par_trade=0.01,
             multiplicateur_atr_stop=2.5,
             ratio_risque_gain=2.0,
+            # Décisions raisonnées de la Piste Quant du 2026-10-23 (à présenter à l'encadreur) :
+            # - D-028 : 10 % = environ 10 pertes pleines consécutives à 1 % ; drawdowns mesurés de 6,1 % à
+            #   8,4 % selon le protocole, donc le coupe-circuit ne se déclenche pas sur l'historique ES ;
+            # - pas de levier sur un seul trade : exposition notionnelle <= 100 % du capital. Sans effet en
+            #   250/60 ; réduit quelques tailles en 60/20 et 500/120, quand la calibration retient un stop
+            #   serré (mesures du 2026-10-23, docs/decisions.md D-034).
+            perte_max_globale_pourcentage=10.0,
+            exposition_max_pourcentage_capital=100.0,
         ),
+
+        # D-031 (décision raisonnée du 2026-10-23) : ordre de grandeur des frais courtier + bourse +
+        # compensation d'un aller-retour ES ; source précise à citer dans le mémoire. Effet mesuré en
+        # 250/60 : Sharpe 0,533 -> 0,529, taux de réussite inchangé (calculé en points).
+        commission_par_contrat_dollars=5.0,
 
         # D-012 : contrat ES standard (50 $/point), 1 % de risque par trade, taille automatique.
         # Un contrat ES représente ~7 700 $ de risque (stop 2,5 x ATR) : il faut ~770 000 $ pour qu'il
@@ -317,6 +344,9 @@ INSTRUMENTS: dict[str, InstrumentConfig] = {
         origine_donnees=OrigineDonnees.REEL_GELE,
         # DINIKA_ES_QUANT_PACK v1.0 (reproducibility/DATASET_MANIFEST.json et ES_METADATA.json du pack).
         sha256_dataset_attendu="23af73a8a6160b45ead19c53503bf5ef56b1a010a63535297eecbc4b1dbb83ac",
+        # Pack v1.2 (jours de roll corrigés, réponse Data du 2026-10-26) : livré par ZIP privé, gardé HORS
+        # de Git (licence Databento, DA6), désigné par DINIKA_PACK_DIR. Empreinte du manifest et du CHANGELOG.
+        sha256_autres_versions={"1.2": "70e3e5eeba7535ebfdee97d293a2c8f2716cafc8467a2e16f017114aeab07195"},
     ),
 }
 

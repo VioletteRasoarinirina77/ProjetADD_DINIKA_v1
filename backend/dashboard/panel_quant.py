@@ -56,6 +56,7 @@ from dashboard.synthese import (
     SynthesePanneauRisque,
     construire_synthese_panneau_risque,
     empreinte_bougies,
+    protocole_panneau,
 )
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
 from integration import source_pack
@@ -71,9 +72,15 @@ SOURCE_PACK = "Pack réel gelé v1.0 (SHA-256 vérifié)"
 FENETRE_PANNEAU_PACK = FENETRE_MAX_BOUGIES_PACK
 # Durées proposées pour la démonstration D8 : 60 = réglage historique du panneau ; 250 et 500 ≈ 1 et 2 ans.
 DUREES_HORS_ECHANTILLON_D8 = (TAILLE_HORS_ECHANTILLON_PANNEAU, 250, 500)
-# Minimum pour la synthèse D7 : les bougies réservées à D8, puis une fenêtre walk-forward (train + test par
-# défaut, définis dans la configuration). En dessous, walk_forward_backtest lève une ValueError.
+# Minimum pour la synthèse D7 : les bougies réservées à D8, puis une fenêtre walk-forward (train + test du
+# protocole utilisé, voir `protocole_panneau`). En dessous, walk_forward_backtest lève une ValueError.
+# Valeur pour les fixtures (protocole court par défaut) ; sur un pack réel, voir `nb_min_bougies_synthese`.
 NB_MIN_BOUGIES_SYNTHESE = TAILLE_HORS_ECHANTILLON_PANNEAU + TAILLE_TRAIN_DEFAUT + TAILLE_TEST_DEFAUT
+
+
+def nb_min_bougies_synthese(taille_train: int, taille_test: int) -> int:
+    """Bougies nécessaires à la synthèse D7 pour un protocole (train, test) donné."""
+    return TAILLE_HORS_ECHANTILLON_PANNEAU + taille_train + taille_test
 
 FIXTURES_PAR_INSTRUMENT = {
     "GOLD": "backtest/bougies_gold_300h.json",
@@ -288,7 +295,10 @@ def afficher_panneau_risque_quant(
             ),
         )
 
-    st.caption("Validation walk-forward (D3) — sur la zone de validation uniquement")
+    st.caption(
+        f"Validation walk-forward (D3) — sur la zone de validation uniquement, fenêtres train "
+        f"{synthese.taille_train} / test {synthese.taille_test} bougies"
+    )
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Sharpe", synthese.sharpe if synthese.sharpe is not None else "N/A")
     c2.metric(
@@ -420,16 +430,18 @@ bougies = charger_bougies_pack(instrument_id) if utilise_le_pack else charger_bo
 fenetre = FENETRE_PANNEAU_PACK if utilise_le_pack else None
 
 nb_bougies_synthese = len(bougies[-fenetre:] if fenetre else bougies)
-synthese_affichee = nb_bougies_synthese >= NB_MIN_BOUGIES_SYNTHESE
+train_panneau, test_panneau = protocole_panneau(instrument_id, utilise_le_pack)
+nb_min_synthese = nb_min_bougies_synthese(train_panneau, test_panneau)
+synthese_affichee = nb_bougies_synthese >= nb_min_synthese
 if not synthese_affichee:
     # Sans ce contrôle, walk_forward_backtest lève une ValueError et toute la page plante.
     st.warning(BANDEAU_AVERTISSEMENT)  # bandeau permanent (CDC), normalement affiché par le panneau
     st.error(
         f"Historique trop court pour le panneau risque de {instrument_id} : {nb_bougies_synthese} "
-        f"bougies chargées, il en faut au moins {NB_MIN_BOUGIES_SYNTHESE} "
+        f"bougies chargées, il en faut au moins {nb_min_synthese} "
         f"({TAILLE_HORS_ECHANTILLON_PANNEAU} réservées au paper-trading D8, puis "
-        f"{TAILLE_TRAIN_DEFAUT + TAILLE_TEST_DEFAUT} pour une fenêtre walk-forward de "
-        f"{TAILLE_TRAIN_DEFAUT} + {TAILLE_TEST_DEFAUT}). Aucun résultat n'est calculé sur un historique "
+        f"{train_panneau + test_panneau} pour une fenêtre walk-forward de "
+        f"{train_panneau} + {test_panneau}). Aucun résultat n'est calculé sur un historique "
         "aussi court."
     )
 else:

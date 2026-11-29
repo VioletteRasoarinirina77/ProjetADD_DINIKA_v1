@@ -140,7 +140,8 @@ def test_d8_ne_propose_que_60_bougies_sur_les_fixtures_courtes():
 
 
 # ---------------------------------------------------------------------------
-# Historique court : message explicite au lieu d'un plantage (JT-022 : ValueError sous 140 bougies)
+# Historique court : message explicite au lieu d'un plantage (JT-022). Sur le pack, la synthèse demande
+# 60 bougies réservées à D8 + une fenêtre 250/60 = 370 bougies (D-034)
 # ---------------------------------------------------------------------------
 
 
@@ -161,8 +162,8 @@ def test_moins_de_120_bougies_affiche_des_messages_au_lieu_de_planter(monkeypatc
     assert any(m.label == "Trades exécutés" for m in application.metric)  # vue portefeuille toujours là
 
 
-def test_entre_120_et_139_bougies_seul_le_panneau_risque_est_remplace(monkeypatch):
-    application = _panneau_avec_les_dernieres_bougies(monkeypatch, 130)
+def test_entre_120_et_369_bougies_seul_le_panneau_risque_est_remplace(monkeypatch):
+    application = _panneau_avec_les_dernieres_bougies(monkeypatch, 369)
     assert not application.exception
     assert any("Historique trop court" in e.value for e in application.error)
     reglage = [s for s in application.select_slider if s.label.startswith("Période simulée par D8")]
@@ -173,8 +174,8 @@ def test_entre_120_et_139_bougies_seul_le_panneau_risque_est_remplace(monkeypatc
     assert not any("affiché plus haut" in legende for legende in legendes_d8)
 
 
-def test_a_partir_de_140_bougies_le_panneau_est_inchange(monkeypatch):
-    application = _panneau_avec_les_dernieres_bougies(monkeypatch, 140)
+def test_a_partir_de_370_bougies_le_panneau_est_inchange(monkeypatch):
+    application = _panneau_avec_les_dernieres_bougies(monkeypatch, 370)
     assert not application.exception
     assert not any("Historique trop court" in e.value for e in application.error)
     assert not any("D8 indisponible" in w.value for w in application.warning)

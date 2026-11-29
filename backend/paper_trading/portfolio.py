@@ -42,6 +42,7 @@ from backtest.walk_forward import generer_signaux_entree
 from config.instruments import obtenir_config, resoudre_capital_portefeuille
 from contracts.schemas import Bougie
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
+from risk.perte_globale import entree_autorisee_par_perte_globale
 from risk.position_sizing import calculer_risque
 
 # Valeur provisoire à soumettre à validation de l'encadreur.
@@ -202,6 +203,8 @@ def simuler_portefeuille(
     )
 
     capital = capital_initial
+    # Plus haut du capital réalisé : référence du coupe-circuit de perte globale (D-028), comme dans D3.
+    sommet_capital = capital_initial
     courbe_capital = [capital]
 
     positions_ouvertes: dict[str, PositionOuverte] = {}
@@ -220,7 +223,7 @@ def simuler_portefeuille(
         la position du portefeuille : son exposition ne compte donc plus pour les
         instruments traités ensuite à la même date.
         """
-        nonlocal capital
+        nonlocal capital, sommet_capital
 
         df = dfs[instrument_id]
 
@@ -252,13 +255,16 @@ def simuler_portefeuille(
             - cout_transaction
         )
 
+        # Même formule que D3 (backtest/simulator.py) : commission par contrat aller-retour (D-031).
         pnl_dollars = (
             pnl_points
             * multiplicateur
             * position.taille_position
+            - config.commission_par_contrat_dollars * position.taille_position
         )
 
         capital += pnl_dollars
+        sommet_capital = max(sommet_capital, capital)
 
         courbe_capital.append(capital)
 
@@ -329,6 +335,12 @@ def simuler_portefeuille(
             atr_signal = df.loc[ts_precedent, "atr_14"]
 
             if pd.isna(atr_signal):
+                continue
+
+            # Coupe-circuit de perte globale (D-028) : même règle que D3, sur le capital du portefeuille.
+            if not entree_autorisee_par_perte_globale(
+                capital, sommet_capital, configs[instrument_id].risque.perte_max_globale_pourcentage
+            ):
                 continue
 
             prix_entree = float(df.loc[ts, "open"])

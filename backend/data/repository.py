@@ -4,7 +4,15 @@ import os
 
 import httpx
 
+from audit.logger import journaliser_decision
 from contracts.schemas import Bougie
+
+# Horizons servis par la Piste DATA (réponse DA2) et timeframe correspondant du contrat Bougie.
+HORIZON_PAR_DEFAUT = "1d"
+TIMEFRAME_PAR_HORIZON = {"1d": "1D", "1h": "1h", "1m": "1m", "1s": "1s"}
+# API Data 2.4.0 : au plus 5 000 bougies par appel (500 par défaut) ; au-delà, pagination par `start`.
+LIMITE_SERIES = 5000
+DEBUT_HISTORIQUE = "1970-01-01T00:00:00Z"
 
 
 class DataRepository:
@@ -103,10 +111,87 @@ class DataRepository:
             key=lambda bougie: bougie.timestamp,
         )
 
-    def candles_validees(self, instrument_id: str) -> list[Bougie]:
-        """Point d'entrée utilisé par D2/D3/D4.
+    def series(self, instrument_id: str, horizon: str = HORIZON_PAR_DEFAUT) -> list[Bougie]:
+        """Tout l'historique de la base de la Piste DATA : `GET /marche/{id}/series?horizon=&start=&limit=`.
 
-        Les données ne sont retournées que si la qualité
-        déclarée par la Piste DATA est valide.
+        Format confirmé par l'API Data 2.4.0 (réponse du 2026-10-26) : objet `{"bars": [...]}`, bougies
+        clôturées seulement, au contrat `Bougie` (les champs en plus, comme `run_id`, sont ignorés).
+        Sans période, l'API ne rend que les `limit` bougies les plus récentes : la lecture part donc du
+        début de l'historique et avance page par page tant qu'une page est pleine.
         """
-        return self.candles(instrument_id)
+        if horizon not in TIMEFRAME_PAR_HORIZON:
+            raise ValueError(f"Horizon inconnu : {horizon!r} (attendu : {sorted(TIMEFRAME_PAR_HORIZON)}).")
+        self.health()
+        bougies: list[Bougie] = []
+        debut = DEBUT_HISTORIQUE
+        while True:
+            response = httpx.get(
+                f"{self.base_url}/marche/{instrument_id}/series",
+                params={"horizon": horizon, "start": debut, "limit": LIMITE_SERIES},
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            page = [
+                vers_bougie(donnee, instrument_id, horizon)
+                for donnee in barres_de_la_reponse(response.json())
+            ]
+            # `start` est inclusif : la dernière bougie déjà lue revient en tête de la page suivante.
+            dernier = bougies[-1].timestamp if bougies else None
+            bougies += [b for b in page if dernier is None or b.timestamp > dernier]
+            if len(page) < LIMITE_SERIES or not bougies or bougies[-1].timestamp == dernier:
+                break
+            debut = bougies[-1].timestamp.isoformat()
+        return controler_serie(bougies, instrument_id)
+
+    def candles_validees(self, instrument_id: str) -> list[Bougie]:
+        """Point d'entrée utilisé par D2/D3/D4 en mode `prod`.
+
+        Depuis le 2026-10-23 : route `/marche/{id}/series?horizon=1d` (`series`). Les anciennes routes
+        `/api/v1/instruments/...` (`candles`) lisent un fichier figé au 13/09/2026 et ne connaissent que ES ;
+        la Piste DATA déconseille de les utiliser. `candles` reste disponible, mais n'est plus appelée.
+        """
+        return self.series(instrument_id)
+
+
+def barres_de_la_reponse(contenu) -> list[dict]:
+    """Bougies d'une réponse `/series` : `{"bars": [...]}` (API 2.4.0) ; une liste nue reste acceptée."""
+    if isinstance(contenu, dict) and isinstance(contenu.get("bars"), list):
+        return contenu["bars"]
+    if isinstance(contenu, list):
+        return contenu
+    raise ValueError(
+        f"Réponse de /series inattendue : objet {{\"bars\": [...]}} attendu, reçu {type(contenu).__name__}."
+    )
+
+
+def vers_bougie(donnee: dict, instrument_id: str, horizon: str) -> Bougie:
+    """Convertit une bougie reçue de la Piste DATA en `Bougie` validée (refus explicite sinon)."""
+    donnee = {"instrument_id": instrument_id, **donnee}
+    # L'API 2.4.0 écrit le timeframe comme l'horizon (« 1d ») ; le moteur et le pack écrivent « 1D ».
+    attendu = TIMEFRAME_PAR_HORIZON[horizon]
+    if donnee.get("timeframe") not in (None, horizon, attendu):
+        raise ValueError(f"Bougie de timeframe {donnee['timeframe']!r} reçue pour l'horizon {horizon!r}.")
+    donnee["timeframe"] = attendu
+    bougie = Bougie.model_validate(donnee)
+    if bougie.instrument_id != instrument_id:
+        raise ValueError(f"Bougie de {bougie.instrument_id} reçue pour {instrument_id}.")
+    return bougie
+
+
+def controler_serie(bougies: list[Bougie], instrument_id: str) -> list[Bougie]:
+    """Trie par horodatage et refuse les doublons : D2 n'accepte qu'un flux strictement chronologique (D-026).
+
+    Trace le chargement dans le journal d'audit (nombre de bougies et période), sans bloquer sur les trous.
+    """
+    triees = sorted(bougies, key=lambda bougie: bougie.timestamp)
+    doublons = [b.timestamp for b, s in zip(triees, triees[1:], strict=False) if b.timestamp == s.timestamp]
+    if doublons:
+        raise ValueError(
+            f"{len(doublons)} horodatage(s) en double dans la série {instrument_id} reçue de la Piste DATA "
+            f"(premier : {doublons[0].isoformat()})."
+        )
+    periode = f"{triees[0].timestamp.isoformat()} -> {triees[-1].timestamp.isoformat()}" if triees else None
+    journaliser_decision(
+        "chargement_series_data", instrument_id, {"nb_bougies": len(triees), "periode": periode}
+    )
+    return triees

@@ -21,6 +21,7 @@ Source des Bougies (voir obtenir_bougies()) :
     toujours présentées comme synthétiques.
 """
 
+import asyncio
 import json
 import math
 import os
@@ -32,9 +33,11 @@ from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import SQLAlchemyError
 
-from audit.logger import execution, journaliser_decision, journaliser_requete
+from audit.logger import execution, id_execution_courant, journaliser_decision, journaliser_requete
 from backtest.walk_forward import walk_forward_backtest, walk_forward_backtest_detaille
 from config.instruments import (
     INSTRUMENTS,
@@ -53,11 +56,18 @@ from contracts.schemas import (
     IndicateursHorodates,
     IndicateursTechniques,
     PositionRisque,
+    SignalFusionne,
     SignalQuantitatif,
     ValidationBacktest,
 )
 from dashboard.alertes import Alerte, generer_alertes
-from dashboard.synthese import FENETRE_MAX_BOUGIES_PACK, construire_synthese_panneau_risque
+from dashboard.synthese import (
+    BANDEAU_AVERTISSEMENT,
+    FENETRE_MAX_BOUGIES_PACK,
+    construire_synthese_panneau_risque,
+    libelle_origine_donnees,
+)
+from data.moniteur_flux import MoniteurFlux, adresse_du_flux, configuration_flux, ecouter
 from data.repository import DataRepository
 from indicators.conventions import observations_requises
 from indicators.incremental import EtatIndicateurs, mettre_a_jour
@@ -68,13 +78,22 @@ from integration.source_pack import (  # noqa: F401  (PACK_DIR_DEFAUT réexport�
     PACK_DIR_DEFAUT,
     creer_repository_pack,
 )
+from ml.evaluation import CHAMPS_BASE, evaluer_filtres
+from paper_trading.live import Decision, Evenement, PerformanceSimulation, SimulationEnDirect
 from paper_trading.portfolio import (
     PLAFOND_EXPOSITION_RATIO_DEFAUT,
     ResultatPortefeuille,
     simuler_portefeuille,
 )
+from paper_trading.signal_fusionne import lire_signal_fusionne
+from paper_trading.simulator import (
+    TAILLE_HORS_ECHANTILLON_DEFAUT,
+    ResultatPaperTrading,
+    simuler_paper_trading_hors_echantillon,
+)
 from risk.niveau_risque import evaluer_niveau_risque
 from risk.position_sizing import calculer_risque
+from stockage.depot import VARIABLE_ENV_BASE, DepotQuant
 from strategy.rules import croisement_haussier
 
 load_dotenv()
@@ -82,10 +101,23 @@ load_dotenv()
 app = FastAPI(
     title="DINIKA — Piste Quant",
     description=(
-        "Indicateurs techniques (D2), backtesting walk-forward (D3) "
-        "et gestion du risque (D4)."
+        "Indicateurs techniques (D2), backtesting walk-forward (D3), gestion du risque (D4), "
+        "tableau de bord (D7) et paper-trading (D8). Aucun ordre réel."
     ),
-    version="0.1.0",
+    version="1.0.0",
+)
+
+# Interface React (frontend/, D-044) : servie par Vite sur un autre port, elle doit pouvoir appeler l'API.
+# Origines autorisées : DINIKA_CORS_ORIGINES (séparées par des virgules), par défaut le serveur Vite local.
+VARIABLE_ENV_CORS = "DINIKA_CORS_ORIGINES"
+ORIGINES_CORS_DEFAUT = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080"
+ORIGINES_CORS = [o.strip() for o in os.getenv(VARIABLE_ENV_CORS, ORIGINES_CORS_DEFAUT).split(",")]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ORIGINES_CORS,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-Id-Execution"],
+    expose_headers=["X-Id-Execution"],
 )
 
 EN_TETE_ID_EXECUTION = "X-Id-Execution"  # identifiant de corrélation d'une requête (A9)
@@ -304,6 +336,80 @@ def _provenance_donnees(instrument_id: str) -> dict:
 
 _etats_indicateurs: dict[str, EtatIndicateurs] = {}
 _dernier_signal: dict[str, SignalQuantitatif] = {}
+# Unité de temps des bougies qui ont chauffé l'état (D-051) : une bougie d'une autre unité est refusée.
+_timeframes_etat: dict[str, str] = {}
+
+# ---------------------------------------------------------------------------
+# STOCKAGE POSTGRESQL (D-042) : facultatif, activé par DINIKA_DATABASE_URL
+# ---------------------------------------------------------------------------
+
+_depot: DepotQuant | None = None
+_url_depot: str | None = None
+_echec_ouverture_base: tuple[str, float] | None = None  # URL et instant du dernier échec de connexion
+DELAI_NOUVEL_ESSAI_BASE_SECONDES = 30.0
+BASE_INJOIGNABLE = "Base PostgreSQL injoignable : est-elle démarrée ?"
+
+
+def _obtenir_depot() -> DepotQuant | None:
+    """Dépôt de la base configurée, ou None si la base est désactivée ou injoignable (fichiers seulement).
+
+    Une base arrêtée ne fait jamais échouer un calcul : l'échec est tracé, et une nouvelle connexion n'est
+    tentée qu'après un délai, pour ne pas ralentir chaque requête.
+    """
+    global _depot, _url_depot, _echec_ouverture_base
+    url = os.getenv(VARIABLE_ENV_BASE)
+    if not url:
+        return None
+    if _depot is not None and url == _url_depot:
+        return _depot
+    if _echec_ouverture_base is not None:
+        url_echec, instant = _echec_ouverture_base
+        if url_echec == url and time.monotonic() - instant < DELAI_NOUVEL_ESSAI_BASE_SECONDES:
+            return None
+    try:
+        depot = DepotQuant(url)
+    except (SQLAlchemyError, OSError) as erreur:
+        _echec_ouverture_base = (url, time.monotonic())
+        journaliser_decision(
+            "stockage_erreur", "base", {"operation": "ouverture", "type_erreur": type(erreur).__name__}
+        )
+        return None
+    _depot, _url_depot, _echec_ouverture_base = depot, url, None
+    return _depot
+
+
+def _etat_stockage() -> str:
+    """« desactive » (aucune URL), « ok » ou « injoignable »."""
+    if not os.getenv(VARIABLE_ENV_BASE):
+        return "desactive"
+    depot = _obtenir_depot()
+    return "ok" if depot is not None and depot.verifier() else "injoignable"
+
+
+def _stocker_signal(signal: SignalQuantitatif) -> None:
+    depot = _obtenir_depot()
+    if depot is not None:
+        depot.enregistrer_signal(signal, id_execution_courant())
+
+
+def _depot_ou_503() -> DepotQuant:
+    depot = _obtenir_depot()
+    if depot is None:
+        if os.getenv(VARIABLE_ENV_BASE):
+            raise HTTPException(status_code=503, detail=BASE_INJOIGNABLE)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Stockage PostgreSQL non configuré : définir {VARIABLE_ENV_BASE} (docker-compose.yml).",
+        )
+    return depot
+
+
+def _lire_base(lecture):
+    """Exécute `lecture(depot)` ; une panne de la base pendant la lecture donne un 503, jamais un 500."""
+    try:
+        return lecture(_depot_ou_503())
+    except SQLAlchemyError as erreur:
+        raise HTTPException(status_code=503, detail=BASE_INJOIGNABLE) from erreur
 
 
 def _etat_ou_chauffer(instrument_id: str) -> EtatIndicateurs:
@@ -344,14 +450,19 @@ def _etat_ou_chauffer(instrument_id: str) -> EtatIndicateurs:
             )
 
         _etats_indicateurs[instrument_id] = etat
+        _timeframes_etat[instrument_id] = bougies_historiques[-1].timeframe
 
+        validation = _validation_historique(instrument_id, bougies_historiques)
         _dernier_signal[instrument_id] = _construire_signal(
             bougies_historiques[-1],
             indicateurs,
             etat_precedent,
             etat,
-            _validation_historique(instrument_id, bougies_historiques),
+            validation,
+            # v1.2.0 (IA4) : date du calcul du taux, conservée tant que le taux est réutilisé.
+            datetime.now(UTC) if validation is not None else None,
         )
+        _stocker_signal(_dernier_signal[instrument_id])
 
     return _etats_indicateurs[instrument_id]
 
@@ -381,8 +492,9 @@ def _construire_signal(
     etat_avant: EtatIndicateurs,
     etat_apres: EtatIndicateurs,
     validation: ValidationBacktest | None,
+    date_calcul_taux_reussite: datetime | None = None,
 ) -> SignalQuantitatif:
-    """Assemble le contrat « Signal quantitatif » v1.1 de `bougie` (D2 + D3 + D4, D-030)."""
+    """Assemble le contrat « Signal quantitatif » v1.2 de `bougie` (D2 + D3 + D4, D-030, D-041)."""
     config = obtenir_config(bougie.instrument_id)
     evaluation = (
         evaluer_niveau_risque(etat_apres.derniers_atr_pourcentage, config.signal)
@@ -405,6 +517,7 @@ def _construire_signal(
         taux_reussite_historique=validation.taux_reussite if validation is not None else None,
         niveau_risque=evaluation.niveau if evaluation is not None else None,
         evaluation_risque=evaluation,
+        date_calcul_taux_reussite=date_calcul_taux_reussite,
     )
 
 
@@ -414,11 +527,43 @@ def _construire_signal(
 
 @app.get("/health")
 def health() -> dict:
-    """Sonde de disponibilité : liste les instruments configurés, sans dépendre des données."""
+    """Sonde de disponibilité : instruments configurés et état du stockage, sans dépendre des données."""
     return {
         "statut": "ok",
+        "version": app.version,
+        "stockage": _etat_stockage(),
         "instruments_configures": list(INSTRUMENTS.keys()),
     }
+
+
+@app.get("/instruments")
+def lister_instruments() -> list[dict]:
+    """Instruments configurés et leurs paramètres de contrat et de risque, lus dans `config/instruments.py`.
+
+    `disponible` : données réelles gelées, ou fixtures synthétiques autorisées (D-025). Le protocole de
+    référence est celui du taux de réussite publié dans le Signal (250/60 pour ES).
+    """
+    resultat = []
+    for instrument_id, config in INSTRUMENTS.items():
+        reel = config.origine_donnees is OrigineDonnees.REEL_GELE
+        resultat.append({
+            "instrument_id": instrument_id,
+            "libelle": config.libelle,
+            "origine_donnees": config.origine_donnees.value,
+            "disponible": reel or synthetique_autorise(),
+            "devise": config.devise,
+            "timeframe": config.timeframe_defaut,
+            "multiplicateur_contrat": config.multiplicateur_contrat,
+            "taille_tick": config.taille_tick,
+            "commission_par_contrat_dollars": config.commission_par_contrat_dollars,
+            "capital_virtuel_defaut": config.capital_virtuel_defaut,
+            "pourcentage_risque_par_trade": config.risque.pourcentage_risque_par_trade,
+            "multiplicateur_atr_stop": config.risque.multiplicateur_atr_stop,
+            "ratio_risque_gain": config.risque.ratio_risque_gain,
+            "taille_train_reference": config.signal.taille_train_validation,
+            "taille_test_reference": config.signal.taille_test_validation,
+        })
+    return resultat
 
 
 # ---------------------------------------------------------------------------
@@ -514,6 +659,18 @@ def ingerer_bougie(
     try:
         etat_actuel = _etat_ou_chauffer(instrument_id)
 
+        # D-051 : une barre d'une seconde (flux temps réel Data) ne doit jamais entrer dans l'état journalier
+        # du signal ni déclencher une exécution D8. Elle relève du moniteur de flux (/flux/{id}).
+        attendu = _timeframes_etat.get(instrument_id)
+        if attendu is not None and nouvelle_bougie.timeframe != attendu:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Bougie de timeframe {nouvelle_bougie.timeframe} refusée : l'état des indicateurs de "
+                    f"{instrument_id} est en {attendu}. Les barres du flux temps réel vont au moniteur /flux."
+                ),
+            )
+
         nouvel_etat, indicateurs = mettre_a_jour(
             etat_actuel,
             nouvelle_bougie,
@@ -525,6 +682,7 @@ def ingerer_bougie(
             etat_actuel,
             nouvel_etat,
             _dernier_signal[instrument_id].validation,
+            _dernier_signal[instrument_id].date_calcul_taux_reussite,
         )
         _etats_indicateurs[instrument_id] = nouvel_etat
 
@@ -538,6 +696,12 @@ def ingerer_bougie(
         ) from erreur
 
     _dernier_signal[instrument_id] = signal
+    _stocker_signal(signal)
+
+    # D8 : un ordre en attente est exécuté à l'Open de cette bougie, et les positions sont testées contre
+    # leurs stop et take-profit (mêmes règles que D3). Sans ordre ni position, rien ne se passe.
+    for evenement in _obtenir_simulation().traiter_bougie(nouvelle_bougie):
+        journaliser_decision(f"simulation_{evenement.type}", instrument_id, evenement.details)
 
     journaliser_decision(
         "bougie_ingeree",
@@ -553,6 +717,180 @@ def ingerer_bougie(
     )
 
     return signal
+
+
+# ---------------------------------------------------------------------------
+# D8 : PAPER-TRADING EN DIRECT (offre technique §2.7)
+# ---------------------------------------------------------------------------
+
+VARIABLE_ENV_JOURNAL_SIMULATION = "DINIKA_JOURNAL_SIMULATION"
+JOURNAL_SIMULATION_DEFAUT = Path(__file__).parent / "logs" / "simulation_d8.jsonl"
+_simulation: SimulationEnDirect | None = None
+
+
+def _obtenir_simulation() -> SimulationEnDirect:
+    """Simulation unique du service, reconstruite depuis son journal persistant au premier appel."""
+    global _simulation
+    if _simulation is None:
+        _simulation = SimulationEnDirect(
+            resoudre_capital_portefeuille(list(INSTRUMENTS)),
+            os.getenv(VARIABLE_ENV_JOURNAL_SIMULATION, str(JOURNAL_SIMULATION_DEFAUT)),
+            observateur=_copier_journal_en_base,
+        )
+        _copier_journal_en_base()
+    return _simulation
+
+
+def _copier_journal_en_base(_evenement: Evenement | None = None) -> None:
+    """Copie en base ce qui manque du journal D8, y compris ce qui a été écrit pendant une panne (D-042)."""
+    depot = _obtenir_depot()
+    if depot is not None:
+        depot.synchroniser_evenements(_simulation.evenements)
+
+
+@app.post("/simulation/decision", response_model=Evenement)
+def enregistrer_decision_simulation(decision: Decision) -> Evenement:
+    """Reçoit une décision (« entrer » ou « attendre ») et la trace dans le journal D8.
+
+    Une décision « entrer » recevable devient un ordre simulé, exécuté à l'Open de la bougie qui suit
+    le dernier signal connu, avec l'ATR de ce signal. Source « quant » (signal quantitatif seul, mode
+    dégradé si la piste IA est indisponible) ou « fusion » (signal fusionné de D6). Aucun ordre réel.
+    """
+    _verifier_instrument(decision.instrument_id)
+    _etat_ou_chauffer(decision.instrument_id)
+    signal = _dernier_signal[decision.instrument_id]
+    evenement = _obtenir_simulation().enregistrer_decision(
+        decision, signal.indicateurs.atr_14, signal.timestamp
+    )
+    journaliser_decision("simulation_decision", decision.instrument_id, evenement.details)
+    return evenement
+
+
+@app.get("/simulation/signal-fusionne/{instrument_id}", response_model=SignalFusionne)
+def obtenir_signal_fusionne(instrument_id: str) -> SignalFusionne:
+    """Décision courante : Signal fusionné de la Piste IA, ou « technique seule » si elle est absente."""
+    _verifier_instrument(instrument_id)
+    _etat_ou_chauffer(instrument_id)
+    return lire_signal_fusionne(_dernier_signal[instrument_id])
+
+
+@app.post("/simulation/decision-fusionnee/{instrument_id}", response_model=Evenement)
+def appliquer_signal_fusionne(instrument_id: str) -> Evenement:
+    """Trace dans le journal D8 la décision du Signal fusionné courant (D-048).
+
+    Source « fusion » en mode complet ; source « quant » en mode technique seule, ce qui marque la décision
+    « IA indisponible » (IA10). Taille et stops restent calculés par D4 à l'exécution.
+    """
+    fusion = obtenir_signal_fusionne(instrument_id)
+    return enregistrer_decision_simulation(
+        Decision(
+            instrument_id=instrument_id,
+            decision=fusion.decision,
+            source="fusion" if fusion.mode_fusion == "complet" else "quant",
+            justification=fusion.explication,
+            signal_id=str(fusion.signal_id),
+            mode_fusion=fusion.mode_fusion,
+            conviction=fusion.conviction,
+        )
+    )
+
+
+class CampagneHorsEchantillon(ResultatPaperTrading):
+    """Campagne D8 rejouée sur la zone hors-échantillon d'un instrument, jamais vue par D3."""
+
+    taille_hors_echantillon: int
+    nb_trades: int
+    taux_reussite: float | None
+    rendement: float
+    drawdown_max: float
+    provenance: dict
+    avertissement: str
+
+
+_campagnes: dict[tuple[str, str | None, int], CampagneHorsEchantillon] = {}
+
+
+def _drawdown_max(courbe: list[float]) -> float:
+    sommet, pire = courbe[0], 0.0
+    for capital in courbe:
+        sommet = max(sommet, capital)
+        pire = max(pire, (sommet - capital) / sommet)
+    return pire
+
+
+@app.get("/simulation/hors-echantillon/{instrument_id}", response_model=CampagneHorsEchantillon)
+def campagne_hors_echantillon(
+    instrument_id: str,
+    taille: int = Query(
+        TAILLE_HORS_ECHANTILLON_DEFAUT, ge=20, le=2000, description="Bougies les plus récentes"
+    ),
+) -> CampagneHorsEchantillon:
+    """Rejoue D8 sur les bougies les plus récentes, calibrées sur la seule zone de validation.
+
+    Le pack est gelé : aucune nouvelle bougie n'arrive, et cette campagne est donc la preuve
+    hors-échantillon disponible sur données réelles. Résultat mis en cache par données, et enregistré en
+    base si elle est active.
+    """
+    _verifier_instrument(instrument_id)
+    provenance = _provenance_donnees(instrument_id)
+    cle = (instrument_id, provenance.get("sha256"), taille)
+    if cle not in _campagnes:
+        try:
+            resultat = simuler_paper_trading_hors_echantillon(
+                obtenir_bougies(instrument_id), instrument_id, taille
+            )
+        except ValueError as erreur:
+            raise HTTPException(status_code=422, detail=str(erreur)) from erreur
+        nb_trades = len(resultat.journal)
+        campagne = CampagneHorsEchantillon(
+            **resultat.model_dump(),
+            taille_hors_echantillon=taille,
+            nb_trades=nb_trades,
+            taux_reussite=(
+                round(sum(t.pnl_dollars > 0 for t in resultat.journal) / nb_trades, 3) if nb_trades else None
+            ),
+            rendement=round(resultat.capital_final / resultat.capital_initial - 1, 4),
+            drawdown_max=round(_drawdown_max(resultat.courbe_capital), 4),
+            provenance=provenance,
+            avertissement=AVERTISSEMENT_RESULTAT_HISTORIQUE,
+        )
+        _campagnes[cle] = campagne
+        depot = _obtenir_depot()
+        if depot is not None:
+            depot.enregistrer_campagne(
+                {
+                    "instrument_id": instrument_id,
+                    "taille_hors_echantillon": taille,
+                    "debut_zone": campagne.debut_zone_hors_echantillon,
+                    "capital_initial": campagne.capital_initial,
+                    "capital_final": campagne.capital_final,
+                    "nb_trades": nb_trades,
+                    "multiplicateur_atr": campagne.multiplicateur_atr_utilise,
+                    "journal": [t.model_dump(mode="json") for t in campagne.journal],
+                    "dataset_version": provenance.get("dataset_version"),
+                    "sha256": provenance.get("sha256"),
+                }
+            )
+        journaliser_decision(
+            "campagne_hors_echantillon",
+            instrument_id,
+            {"taille": taille, "nb_trades": nb_trades, "capital_final": campagne.capital_final},
+        )
+    return _campagnes[cle]
+
+
+@app.get("/simulation/journal", response_model=list[Evenement])
+def lire_journal_simulation(
+    instrument: str | None = None, limite: int | None = Query(default=None, ge=1, le=10_000)
+) -> list[Evenement]:
+    """Journal horodaté de la simulation : décisions, ordres ignorés (avec leur motif), entrées et sorties."""
+    return _obtenir_simulation().journal(instrument, limite)
+
+
+@app.get("/simulation/performance", response_model=PerformanceSimulation)
+def performance_simulation() -> PerformanceSimulation:
+    """Capital, résultat, taux de réussite, positions ouvertes, ordres en attente et courbe de capital."""
+    return _obtenir_simulation().performance()
 
 
 # ---------------------------------------------------------------------------
@@ -974,6 +1312,9 @@ def lancer_backtest(demande: DemandeBacktest) -> RapportBacktest:
     while len(_rapports_backtest) > NB_RAPPORTS_BACKTEST_CONSERVES:
         _rapports_backtest.pop(next(iter(_rapports_backtest)))
 
+    depot = _obtenir_depot()
+    if depot is not None:
+        depot.enregistrer_backtest(rapport, trades)
     _journaliser_trades_backtest(demande.instrument_id, trades, position_ouverte, rapport.id_backtest)
     journaliser_decision(
         "backtest_lance",
@@ -1056,4 +1397,237 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=8002,
         reload=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# HISTORIQUE (D-042) : lecture de la base PostgreSQL de la piste Quant
+# ---------------------------------------------------------------------------
+
+@app.get("/historique/backtests")
+def historique_backtests(
+    instrument_id: str | None = None, limite: int = Query(50, ge=1, le=500)
+) -> list[dict]:
+    """Backtests enregistrés par `POST /backtest`, du plus récent au plus ancien."""
+    return _lire_base(lambda depot: depot.backtests(instrument_id, limite))
+
+
+@app.get("/historique/backtests/{id_backtest}/trades")
+def historique_trades(id_backtest: str) -> list[dict]:
+    """Trades de la zone TEST d'un backtest enregistré."""
+    lignes = _lire_base(lambda depot: depot.trades_du_backtest(id_backtest))
+    if not lignes and not any(
+        b["id_backtest"] == id_backtest for b in _lire_base(lambda depot: depot.backtests(limite=500))
+    ):
+        raise HTTPException(status_code=404, detail=f"Backtest inconnu : {id_backtest}")
+    return lignes
+
+
+@app.get("/historique/signaux/{instrument_id}")
+def historique_signaux(instrument_id: str, limite: int = Query(50, ge=1, le=500)) -> list[dict]:
+    """Derniers signaux quantitatifs publiés pour un instrument."""
+    _verifier_instrument(instrument_id)
+    return _lire_base(lambda depot: depot.signaux(instrument_id, limite))
+
+
+@app.get("/historique/simulation")
+def historique_simulation(
+    instrument_id: str | None = None, limite: int = Query(100, ge=1, le=500)
+) -> list[dict]:
+    """Derniers événements du paper-trading D8 copiés en base."""
+    return _lire_base(lambda depot: depot.evenements_simulation(instrument_id, limite))
+
+
+@app.get("/historique/campagnes/{instrument_id}")
+def historique_campagnes(instrument_id: str, limite: int = Query(20, ge=1, le=500)) -> list[dict]:
+    """Campagnes D8 hors-échantillon enregistrées, de la plus récente à la plus ancienne."""
+    _verifier_instrument(instrument_id)
+    return _lire_base(lambda depot: depot.campagnes(instrument_id, limite))
+
+
+@app.get("/historique/resume")
+def historique_resume() -> dict[str, int]:
+    """Nombre de lignes de chaque table de la base Quant."""
+    return _lire_base(lambda depot: depot.resume())
+
+
+# ---------------------------------------------------------------------------
+# APPRENTISSAGE AUTOMATIQUE (D-043) : évaluation du filtre des signaux
+# ---------------------------------------------------------------------------
+
+_evaluations_ml: dict[tuple[str, str | None], list[dict]] = {}
+
+
+@app.get("/ml/evaluation/{instrument_id}")
+def evaluation_ml(instrument_id: str) -> list[dict]:
+    """Règle seule contre règle + modèle (walk-forward 250/60), calculée une fois par jeu de données.
+
+    Le calcul prend une dizaine de secondes : il est mis en cache par instrument et empreinte des données, et
+    enregistré dans la base PostgreSQL si elle est configurée.
+    """
+    _verifier_instrument(instrument_id)
+    provenance = _provenance_donnees(instrument_id)
+    cle = (instrument_id, provenance.get("sha256"))
+    if cle not in _evaluations_ml:
+        bougies = obtenir_bougies(instrument_id)
+        try:
+            lignes = evaluer_filtres(bougies, instrument_id)
+        except ValueError as erreur:
+            raise HTTPException(status_code=422, detail=str(erreur)) from erreur
+        _evaluations_ml[cle] = lignes
+        depot = _obtenir_depot()
+        if depot is not None:
+            for ligne in lignes:
+                depot.enregistrer_evaluation_ml(
+                    {**{c: ligne[c] for c in CHAMPS_BASE},
+                     "dataset_version": provenance.get("dataset_version"), "sha256": provenance.get("sha256")}
+                )
+        journaliser_decision(
+            "evaluation_ml",
+            instrument_id,
+            {"variantes": [(ligne["modele"], ligne["sharpe"], ligne["auc"]) for ligne in lignes]},
+        )
+    return _evaluations_ml[cle]
+
+
+# ---------------------------------------------------------------------------
+# BOUGIES (D-044) : prix pour les graphiques de l'interface React
+# ---------------------------------------------------------------------------
+
+@app.get("/bougies/{instrument_id}", response_model=list[Bougie])
+def obtenir_dernieres_bougies(
+    instrument_id: str,
+    horizon: int = Query(250, ge=1, le=10_000, description="Nombre de bougies les plus récentes"),
+) -> list[Bougie]:
+    """Dernières bougies de l'historique source (pack ou API Data), pour les graphiques du panneau."""
+    _verifier_instrument(instrument_id)
+    return sorted(obtenir_bougies(instrument_id), key=lambda bougie: bougie.timestamp)[-horizon:]
+
+
+# ---------------------------------------------------------------------------
+# FLUX TEMPS RÉEL DE LA PISTE DATA (D-051) : surveillance, sans décision ni ordre
+# ---------------------------------------------------------------------------
+
+_moniteurs_flux: dict[str, MoniteurFlux] = {}
+_taches_flux: dict[str, asyncio.Task] = {}
+
+
+def _moniteur_flux(instrument_id: str) -> MoniteurFlux:
+    _verifier_instrument(instrument_id)
+    if instrument_id not in _moniteurs_flux:
+        raise HTTPException(
+            status_code=404, detail=f"Aucun flux temps réel n'a été démarré pour {instrument_id}."
+        )
+    return _moniteurs_flux[instrument_id]
+
+
+@app.post("/flux/{instrument_id}/demarrer")
+async def demarrer_flux(
+    instrument_id: str,
+    horizon: Literal["1s", "1m", "1h", "1d"] = Query("1s", description="Unité de temps des barres"),
+    snapshot: int = Query(300, ge=0, le=5000, description="Barres envoyées à l'ouverture (contrat Data)"),
+) -> dict:
+    """Se connecte au flux `/stream/{id}` de la Piste DATA (PISTE_DATA_WS_URL, clé PISTE_DATA_API_KEY).
+
+    Un nouvel appel repart d'un moniteur vide. Les indicateurs sont calculés sur un état séparé : le signal
+    quantitatif et le paper-trading D8 ne sont jamais modifiés par ce flux.
+    """
+    _verifier_instrument(instrument_id)
+    ancienne = _taches_flux.pop(instrument_id, None)
+    if ancienne is not None:
+        ancienne.cancel()
+    url_base, cle = configuration_flux()
+    adresse, affichee = adresse_du_flux(url_base, instrument_id, horizon, snapshot, cle)
+    moniteur = MoniteurFlux(instrument_id, horizon)
+    moniteur.adresse_affichee = affichee
+    moniteur.statut = "connexion"
+    _moniteurs_flux[instrument_id] = moniteur
+    _taches_flux[instrument_id] = asyncio.get_running_loop().create_task(ecouter(moniteur, adresse))
+    journaliser_decision("flux_moniteur_demarre", instrument_id, {"adresse": affichee, "horizon": horizon})
+    return moniteur.etat(datetime.now(UTC))
+
+
+@app.post("/flux/{instrument_id}/arreter")
+async def arreter_flux(instrument_id: str) -> dict:
+    """Ferme la connexion au flux ; l'état observé reste consultable."""
+    moniteur = _moniteur_flux(instrument_id)
+    tache = _taches_flux.pop(instrument_id, None)
+    if tache is not None:
+        tache.cancel()
+    moniteur.statut = "arrete"
+    moniteur.noter(datetime.now(UTC), "arret", "Écoute arrêtée par l'utilisateur")
+    journaliser_decision("flux_moniteur_arrete", instrument_id, {"compteurs": moniteur.compteurs})
+    return moniteur.etat(datetime.now(UTC))
+
+
+@app.get("/flux/{instrument_id}/etat")
+def etat_flux(instrument_id: str, points: int = Query(300, ge=1, le=600)) -> dict:
+    """État du flux : connexion, provenance, compteurs de contrôle, indicateurs D2 sur les barres reçues."""
+    return _moniteur_flux(instrument_id).etat(datetime.now(UTC), points)
+
+
+# ---------------------------------------------------------------------------
+# D7 : SYNTHÈSE DU TABLEAU DE BORD (offre technique §2.7)
+# ---------------------------------------------------------------------------
+
+NB_BOUGIES_MARCHE = 60
+_alertes_en_cache: dict[tuple[str, str], list[Alerte]] = {}
+
+
+def _alertes_tableau_de_bord(instrument_id: str, bougies: list[Bougie]) -> list[Alerte]:
+    """Alertes de l'instrument, recalculées seulement quand la dernière bougie change."""
+    cle = (instrument_id, bougies[-1].timestamp.isoformat())
+    if cle not in _alertes_en_cache:
+        synthese = construire_synthese_panneau_risque(
+            instrument_id,
+            bougies,
+            donnees_issues_du_pack=_instrument_est_reel(instrument_id),
+            fenetre_max_bougies=FENETRE_MAX_BOUGIES_PACK,
+        )
+        _alertes_en_cache[cle] = generer_alertes(synthese)[0]
+    return _alertes_en_cache[cle]
+
+
+class TableauDeBord(BaseModel):
+    """Vue d'ensemble D7 d'un instrument : marché, risque, décision, simulation et état des services."""
+
+    instrument_id: str
+    genere_le: datetime
+    duree_calcul_secondes: float
+    bandeau_avertissement: str
+    libelle_origine: str
+    provenance: dict
+    stockage: str
+    bougies: list[Bougie]
+    signal: SignalQuantitatif
+    alertes: list[Alerte]
+    decision: SignalFusionne
+    simulation: PerformanceSimulation
+
+
+@app.get("/dashboard/{instrument_id}", response_model=TableauDeBord)
+def obtenir_tableau_de_bord(instrument_id: str) -> TableauDeBord:
+    """Toutes les données de la page D7 en une réponse (critère : moins de 3 s après la chauffe)."""
+    debut = time.perf_counter()
+    _verifier_instrument(instrument_id)
+    try:
+        _etat_ou_chauffer(instrument_id)
+        bougies = sorted(obtenir_bougies(instrument_id), key=lambda bougie: bougie.timestamp)
+        alertes = _alertes_tableau_de_bord(instrument_id, bougies)
+    except ValueError as erreur:
+        raise HTTPException(status_code=422, detail=f"{instrument_id} : {erreur}") from erreur
+    signal = _dernier_signal[instrument_id]
+    return TableauDeBord(
+        instrument_id=instrument_id,
+        genere_le=datetime.now(UTC),
+        duree_calcul_secondes=round(time.perf_counter() - debut, 3),
+        bandeau_avertissement=BANDEAU_AVERTISSEMENT,
+        libelle_origine=libelle_origine_donnees(instrument_id),
+        provenance=_provenance_donnees(instrument_id),
+        stockage=_etat_stockage(),
+        bougies=bougies[-NB_BOUGIES_MARCHE:],
+        signal=signal,
+        alertes=alertes,
+        decision=lire_signal_fusionne(signal),
+        simulation=_obtenir_simulation().performance(),
     )

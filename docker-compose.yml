@@ -15,17 +15,69 @@
 
 services:
   piste-quant:
-    build: .
+    build: ./backend          # Backend : API FastAPI, logique métier D2/D3/D4/D7/D8, accès PostgreSQL
     container_name: dinika-piste-quant
     restart: unless-stopped   # A3 : redémarre seul après un crash ou un arrêt du démon Docker
     ports:
       - "8002:8002"
     environment:
       - ENVIRONMENT=${ENVIRONMENT:-dev}   # dev = fixtures | pack = pack gelé ES v1.0 | prod = API Data
+      # Pack de référence v1.2, monté en lecture seule ci-dessous (licence DA6 : jamais copié dans l'image)
+      - DINIKA_PACK_DIR=${DINIKA_PACK_DIR_CONTENEUR:-/app/Reponse_Data_2026-10-26/quant_pack_ES_v1.2}
+      - DINIKA_CORS_ORIGINES=http://localhost:8080,http://localhost:5173
       - PISTE_DATA_API_URL=${PISTE_DATA_API_URL:-http://piste-data:8001}
       - DINIKA_AUTORISER_SYNTHETIQUE=${DINIKA_AUTORISER_SYNTHETIQUE:-0}   # D-025 : 1 = sert aussi GOLD (synthétique)
+      # D-042 : stockage des résultats dans PostgreSQL (service base-quant ci-dessous)
+      - DINIKA_DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-dinika}:${POSTGRES_PASSWORD:-dinika}@base-quant:5432/${POSTGRES_DB:-dinika_quant}
     volumes:
-      - ./logs:/app/logs   # journal d'audit consultable depuis l'hôte, pas perdu au redémarrage du conteneur
+      - ./backend/logs:/app/logs   # journal d'audit consultable depuis l'hôte, pas perdu au redémarrage du conteneur
+      - ./Reponse_Data_2026-10-26:/app/Reponse_Data_2026-10-26:ro
+    depends_on:
+      base-quant:
+        condition: service_healthy
+    networks:
+      - reseau-dinika
+
+  # ------------------------------------------------------------------------
+  # D-050 : interface React du panneau Quant (D7, D8), servie sur http://localhost:8080
+  # ------------------------------------------------------------------------
+  interface-quant:
+    build:
+      context: ./frontend   # Frontend : React, ne parle au backend que par l'API (VITE_API_URL)
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8002}
+    container_name: dinika-interface-quant
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - piste-quant
+    networks:
+      - reseau-dinika
+
+  # ------------------------------------------------------------------------
+  # D-042 : base PostgreSQL de la piste Quant (résultats seulement : backtests,
+  # trades, signaux, journal D8, évaluations ML). Les bougies restent à la
+  # piste Data. Mot de passe par défaut réservé au poste de développement :
+  # le définir dans .env (POSTGRES_PASSWORD) pour tout autre usage.
+  # ------------------------------------------------------------------------
+  base-quant:
+    image: postgres:16
+    container_name: dinika-base-quant
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-dinika}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-dinika}
+      - POSTGRES_DB=${POSTGRES_DB:-dinika_quant}
+    ports:
+      - "5432:5432"
+    volumes:
+      - donnees-base-quant:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dinika} -d ${POSTGRES_DB:-dinika_quant}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     networks:
       - reseau-dinika
 
@@ -54,6 +106,9 @@ services:
   #     - PISTE_QUANT_API_URL=http://piste-quant:8002
   #   networks:
   #     - reseau-dinika
+
+volumes:
+  donnees-base-quant:
 
 networks:
   reseau-dinika:

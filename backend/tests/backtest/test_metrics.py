@@ -9,6 +9,7 @@ from backtest.metrics import (
     calculer_drawdown_equity,
     calculer_metriques,
     calculer_sharpe_annualise,
+    metriques_acheter_et_conserver,
 )
 
 
@@ -106,3 +107,25 @@ def test_metriques_taux_de_reussite_porte_sur_le_pnl_en_points_pas_sur_l_equity(
     assert m.taux_reussite == 0.5
     assert m.sharpe == round(calculer_sharpe_annualise(equity), 3)
     assert m.drawdown_max == round(calculer_drawdown_equity(equity), 4)
+
+
+# --- Référence « acheter et conserver » (T5) -------------------------------------------------------
+
+
+def test_acheter_et_conserver_valeurs_calculees_a_la_main():
+    closes = np.array([100.0, 110.0, 99.0, 121.0])
+    ref = metriques_acheter_et_conserver(closes)
+    assert ref["rendement_total"] == pytest.approx(0.21)
+    assert ref["drawdown_max"] == pytest.approx(0.1)  # 110 -> 99
+    assert ref["sharpe"] == round(calculer_sharpe_annualise(closes), 3)  # même définition que la stratégie
+
+
+def test_acheter_et_conserver_ne_depend_pas_de_l_echelle_des_prix():
+    """Ajustement par ratio (D-018) : multiplier tous les prix par un facteur ne change rien."""
+    closes = np.array([100.0, 104.0, 98.0, 107.0, 111.0])
+    assert metriques_acheter_et_conserver(closes) == metriques_acheter_et_conserver(closes * 0.872)
+
+
+def test_acheter_et_conserver_refuse_moins_de_deux_close():
+    with pytest.raises(ValueError):
+        metriques_acheter_et_conserver(np.array([100.0]))

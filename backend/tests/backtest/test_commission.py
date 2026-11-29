@@ -1,4 +1,5 @@
-"""Commission de courtage par contrat (D-031) : 0 par défaut, déduite du seul PnL en dollars."""
+"""Commission de courtage par contrat (D-031, D-034) : 0 par défaut, 5 $ pour ES ; déduite du seul PnL en
+dollars."""
 
 import pandas as pd
 import pytest
@@ -24,8 +25,10 @@ def _trade_perdant_gold() -> pd.DataFrame:
     )
 
 
-def test_commission_nulle_par_defaut():
-    assert obtenir_config("ES").commission_par_contrat_dollars == 0.0
+def test_commission_nulle_par_defaut_et_fixee_pour_es():
+    # D-034 : 5 $ par contrat aller-retour pour ES (pack réel) ; 0 $ par défaut ailleurs.
+    assert InstrumentConfig.model_fields["commission_par_contrat_dollars"].default == 0.0
+    assert obtenir_config("ES").commission_par_contrat_dollars == 5.0
     assert obtenir_config("GOLD").commission_par_contrat_dollars == 0.0
 
 

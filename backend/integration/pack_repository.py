@@ -122,7 +122,7 @@ class PackDataRepository:
                 f"Le dataset {chemin.name} ne correspond pas à l'empreinte officielle de "
                 f"{self._manifest['instrument']} (attendue {sha_officiel}, obtenue {sha_reel}), "
                 f"bien que le manifest soit cohérent : CSV et manifest ont pu être modifiés ensemble. "
-                f"Une nouvelle version du dataset exige de mettre à jour sha256_dataset_attendu "
+                f"Une nouvelle version du dataset exige de la déclarer dans sha256_autres_versions "
                 f"(config/instruments.py) après validation avec la Piste DATA."
             )
 
@@ -144,7 +144,9 @@ class PackDataRepository:
         instrument = self._manifest.get("instrument")
         if instrument not in INSTRUMENTS:
             return None
-        return INSTRUMENTS[instrument].sha256_dataset_attendu
+        config = INSTRUMENTS[instrument]
+        version = str(self._manifest.get("dataset_version"))
+        return config.sha256_autres_versions.get(version, config.sha256_dataset_attendu)
 
     # ------------------------------------------------------------------
     # Qualité (équivalent local de DataRepository.quality())
@@ -164,16 +166,24 @@ class PackDataRepository:
 
         erreurs = []
 
-        if rapport.get("ohlc_invalid_rows", 0) != 0:
-            erreurs.append(f"{rapport['ohlc_invalid_rows']} ligne(s) OHLC invalide(s)")
+        # Le pack v1.2 (2026-10-26) renomme les compteurs du rapport : les deux noms sont lus (D-039).
+        def compteur(*cles: str) -> int:
+            return next((rapport[c] for c in cles if c in rapport), 0)
 
-        if rapport.get("negative_volume_rows", 0) != 0:
-            erreurs.append(f"{rapport['negative_volume_rows']} volume(s) négatif(s)")
+        if (n := compteur("ohlc_invalid_rows", "invalid_ohlc")) != 0:
+            erreurs.append(f"{n} ligne(s) OHLC invalide(s)")
 
-        if rapport.get("duplicate_timestamp_instrument", 0) != 0:
-            erreurs.append(f"{rapport['duplicate_timestamp_instrument']} doublon(s) timestamp+instrument")
+        if (n := compteur("non_positive_prices")) != 0:
+            erreurs.append(f"{n} prix nul(s) ou négatif(s)")
 
-        if rapport.get("chronological") is not True:
+        if (n := compteur("negative_volume_rows", "negative_volume")) != 0:
+            erreurs.append(f"{n} volume(s) négatif(s)")
+
+        if (n := compteur("duplicate_timestamp_instrument", "duplicate_timestamps")) != 0:
+            erreurs.append(f"{n} doublon(s) timestamp+instrument")
+
+        # Absent du rapport v1.2 : l'ordre est alors vérifié par le moteur lui-même, au chargement (candles).
+        if "chronological" in rapport and rapport["chronological"] is not True:
             erreurs.append("ordre chronologique non garanti")
 
         if rapport.get("missing_required_columns"):
@@ -182,8 +192,10 @@ class PackDataRepository:
         return {"valid": not erreurs, "errors": erreurs, "rapport_brut": rapport}
 
     def gaps(self, instrument_id: str) -> dict:
-        """Renvoie le contenu brut de quality/GAPS.json (dimanches et jours fériés attendus)."""
+        """Contenu brut de quality/GAPS.json ; `{}` si le pack ne le fournit pas (cas du pack v1.2)."""
         chemin = self.pack_dir / "quality" / "GAPS.json"
+        if not chemin.exists():
+            return {}
         with open(chemin, encoding="utf-8") as fichier:
             return json.load(fichier)
 
@@ -230,9 +242,22 @@ class PackDataRepository:
             timeframe=timeframe,
         )
 
-
+        # Vérification par le moteur, sans se fier au rapport : horodatages strictement croissants dans le CSV
+        # (aucun doublon, aucun désordre) quand le rapport ne le garantit pas (D-039).
+        if "chronological" not in quality["rapport_brut"]:
+            desordre = [
+                b.timestamp for a, b in zip(bougies, bougies[1:], strict=False) if b.timestamp <= a.timestamp
+            ]
+            if desordre:
+                raise ValueError(
+                    f"Données DATA invalides pour {instrument_id} : {len(desordre)} horodatage(s) en double "
+                    f"ou hors d'ordre dans le CSV (premier : {desordre[0].isoformat()})."
+                )
 
         bougies = sorted(bougies, key=lambda bougie: bougie.timestamp)
+        if "gaps" not in gaps:  # GAPS.json absent : trous de plus de 3 jours calculés sur les bougies
+            gaps = {"gaps": [b for a, b in zip(bougies, bougies[1:], strict=False)
+                             if (b.timestamp - a.timestamp).days > 3]}
 
         periode = None
         if bougies:

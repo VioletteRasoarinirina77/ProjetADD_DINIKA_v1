@@ -38,7 +38,10 @@ from risk.position_sizing import calculer_risque
 from strategy.rules import ajouter_signaux
 
 CAPITAL_INITIAL_DEFAUT = 10_000.0
-TAILLE_HORS_ECHANTILLON_DEFAUT = 30  # nb de bougies les plus récentes, réservées à D8
+# Nb de bougies les plus récentes, réservées à D8. Décision raisonnée du 2026-10-23 (à présenter à
+# l'encadreur) : 250 séances ≈ 1 an, soit environ 6 trades pour la stratégie de référence (90 trades en
+# 13,7 ans sur ES) ; l'ancienne valeur de 30 n'en donnait que 0 à 2, sans valeur statistique.
+TAILLE_HORS_ECHANTILLON_DEFAUT = 250
 
 
 class JournalTrade(BaseModel):
@@ -52,6 +55,9 @@ class JournalTrade(BaseModel):
     taille_position: float
     pnl_dollars: float
     capital_apres: float
+    motif_sortie: str | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
 
 
 class ResultatPaperTrading(BaseModel):
@@ -128,8 +134,14 @@ def _construire_journal(
             multiplicateur_atr_stop_override=multiplicateur_atr_stop_override,
         )
         taille = risque.taille_position_recommandee
+        if taille <= 0:  # D-040 : aucun trade de 0 contrat dans le journal
+            continue
 
-        pnl_dollars = trade["pnl_points"] * config.multiplicateur_contrat * taille
+        # Même formule que D3 (backtest/simulator.py) : spread en points et commission par contrat (D-031).
+        pnl_dollars = (
+            trade["pnl_points"] * config.multiplicateur_contrat * taille
+            - config.commission_par_contrat_dollars * taille
+        )
         capital += pnl_dollars
         courbe_capital.append(capital)
 
@@ -143,6 +155,9 @@ def _construire_journal(
                 taille_position=round(taille, 4),
                 pnl_dollars=round(pnl_dollars, 2),
                 capital_apres=round(capital, 2),
+                motif_sortie=trade.get("motif_sortie"),
+                stop_loss=risque.stop_loss,
+                take_profit=risque.take_profit,
             )
         )
 
@@ -201,6 +216,29 @@ def simuler_paper_trading_hors_echantillon(
     # strictement la première de la zone hors-échantillon (aucun chevauchement).
     assert zone_validation[-1].timestamp < zone_hors_echantillon[0].timestamp
     return resultat
+
+
+def simuler_hors_echantillon_instruments(
+    bougies_par_instrument: dict[str, list[Bougie]],
+    taille_hors_echantillon: int = TAILLE_HORS_ECHANTILLON_DEFAUT,
+    capitaux: dict[str, float] | None = None,
+) -> dict[str, ResultatPaperTrading]:
+    """Validation hors-échantillon D8 sur plusieurs instruments (critère : au moins deux).
+
+    Chaque instrument suit exactement la procédure de `simuler_paper_trading_hors_echantillon` :
+    calibration sur sa seule zone de validation, simulation sur ses `taille_hors_echantillon` bougies
+    les plus récentes, avec son propre capital (D-012). Les résultats restent séparés : aucun
+    instrument n'influence le paramètre d'un autre.
+    """
+    if not bougies_par_instrument:
+        raise ValueError("Au moins un instrument est nécessaire.")
+    capitaux = capitaux or {}
+    return {
+        instrument_id: simuler_paper_trading_hors_echantillon(
+            bougies, instrument_id, taille_hors_echantillon, capitaux.get(instrument_id)
+        )
+        for instrument_id, bougies in bougies_par_instrument.items()
+    }
 
 
 def simuler_paper_trading(

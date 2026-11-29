@@ -18,6 +18,8 @@ avant d'être considérés comme définitivement figés.
 
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -154,6 +156,13 @@ class ProtocoleValidation(BaseModel):
     debut_test: datetime
     fin_test: datetime
 
+    def resume(self) -> str:
+        """Résumé lisible, cité par D6 avec le taux de réussite (contrat v1.2.0, demande IA1)."""
+        return (
+            f"walk-forward glissant {self.taille_train}/{self.taille_test}, {self.nb_fenetres} fenêtres, "
+            f"TEST du {self.debut_test:%Y-%m-%d} au {self.fin_test:%Y-%m-%d}"
+        )
+
 
 class ValidationBacktest(BaseModel):
     """Résumé de D3.
@@ -204,7 +213,7 @@ class PositionRisque(BaseModel):
     evaluation_risque: EvaluationNiveauRisque | None = None
 
 
-VERSION_CONTRAT_SIGNAL = "1.1.0"
+VERSION_CONTRAT_SIGNAL = "1.2.0"
 
 
 class SignalQuantitatif(BaseModel):
@@ -219,6 +228,11 @@ class SignalQuantitatif(BaseModel):
       suivant) ; None si la SMA n'est pas encore publiée ;
     - `taux_reussite_historique` (D3 -> D6) : taux de réussite du walk-forward, protocole dans `validation` ;
     - `niveau_risque` (D4 -> D6) et sa justification `evaluation_risque`.
+
+    v1.2.0 (D-041, demandes IA1 et IA4 de la Piste IA ; compatible : champs ajoutés, facultatifs) :
+    - `protocole_backtest` : résumé lisible du protocole d'où vient `taux_reussite_historique`, dérivé de
+      `validation.protocole` (jamais saisi à part, donc jamais en désaccord avec lui) ;
+    - `date_calcul_taux_reussite` : moment (UTC) du calcul du taux, pour que D6 signale un taux ancien.
     """
 
     version_contrat: str = VERSION_CONTRAT_SIGNAL
@@ -236,6 +250,16 @@ class SignalQuantitatif(BaseModel):
     taux_reussite_historique: float | None = Field(default=None, ge=0, le=1)
     niveau_risque: NiveauRisque | None = None
     evaluation_risque: EvaluationNiveauRisque | None = None
+
+    protocole_backtest: str | None = None
+    date_calcul_taux_reussite: datetime | None = None
+
+    @model_validator(mode="after")
+    def protocole_du_taux(self):
+        """Dérive `protocole_backtest` du protocole de la validation ; None s'il n'y a pas de validation."""
+        if self.protocole_backtest is None and self.validation is not None and self.validation.protocole:
+            self.protocole_backtest = self.validation.protocole.resume()
+        return self
 
 
 if __name__ == "__main__":
@@ -273,3 +297,67 @@ if __name__ == "__main__":
     )
 
     print(signal.model_dump_json(indent=2))
+
+
+# ---------------------------------------------------------------------------
+# Contrat « Signal fusionné » v1.0.0 (D6 -> D7 et D8), défini par la Piste IA
+# (réponse du 2026-10-27, section 3). Lu ici, jamais modifié par la Piste Quant.
+# ---------------------------------------------------------------------------
+
+VERSION_CONTRAT_FUSION = "1.0.0"
+AVERTISSEMENT_FUSION = "Aide à la décision — simulation uniquement, aucun ordre réel."
+
+
+class FacteurFusion(BaseModel):
+    """Un facteur de la décision fusionnée et son effet."""
+
+    source: Literal["quant", "sentiment", "risque"]
+    libelle: str
+    effet: Literal["confirme", "affaiblit", "suspend", "neutre", "non_disponible"]
+
+
+class CopieSignalQuant(BaseModel):
+    """Copie fidèle du Signal quantitatif reçu par D6 ; les valeurs null restent null."""
+
+    version_contrat: str
+    signal_entree: bool | None
+    taux_reussite_historique: float | None
+    protocole_backtest: str | None
+    date_calcul: datetime | None
+    niveau_risque: str | None
+
+
+class SentimentFusion(BaseModel):
+    """Sentiment agrégé repris dans le Signal fusionné ; absent en mode technique seule."""
+
+    label: str
+    confiance: float
+    nb_actualites: int
+    publiee_le_plus_recent: datetime | None = None
+    citations: list[dict] = Field(default_factory=list)
+
+
+class ParametresRegleFusion(BaseModel):
+    """Valeurs de la règle de fusion, pour rejouer la décision à l'identique."""
+
+    seuil_confiance: float
+    seuil_contraire: float
+    fraicheur_max_h: float
+
+
+class SignalFusionne(BaseModel):
+    """Décision publiée par D6 sur `GET /signaux/{id}`, seule entrée de D8 en mode complet."""
+
+    version_contrat: str = VERSION_CONTRAT_FUSION
+    signal_id: UUID
+    instrument_id: str
+    horodatage: datetime
+    decision: Literal["entrer", "attendre"]
+    conviction: Literal["forte", "moderee", "faible"] | None
+    mode_fusion: Literal["complet", "technique_seule"]
+    explication: str
+    facteurs: list[FacteurFusion]
+    quant: CopieSignalQuant
+    sentiment: SentimentFusion | None = None
+    parametres_regle: ParametresRegleFusion
+    avertissement: str = AVERTISSEMENT_FUSION

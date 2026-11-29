@@ -77,13 +77,8 @@ def test_obtenir_bougies_route_vers_l_api_en_mode_prod(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "prod")
     monkeypatch.setenv("PISTE_DATA_API_URL", "http://127.0.0.1:8000")
     respx.get("http://127.0.0.1:8000/health").mock(return_value=httpx.Response(200, json={"statut": "ok"}))
-    respx.get("http://127.0.0.1:8000/api/v1/instruments/ES/quality").mock(
-        return_value=httpx.Response(200, json={"valid": True, "errors": []})
-    )
-    respx.get("http://127.0.0.1:8000/api/v1/instruments/ES/gaps").mock(
-        return_value=httpx.Response(200, json={"has_gaps": False, "gap_count": 0, "gaps": [], "error": None})
-    )
-    respx.get("http://127.0.0.1:8000/api/v1/instruments/ES/candles").mock(
+    # Route recommandée par la Piste DATA depuis le 2026-10-23 (D-036).
+    respx.get("http://127.0.0.1:8000/marche/ES/series").mock(
         return_value=httpx.Response(
             200,
             json=[
@@ -103,7 +98,7 @@ def test_obtenir_bougies_route_vers_l_api_en_mode_prod(monkeypatch):
     )
     bougies = main.obtenir_bougies("ES")
     assert len(bougies) == 1
-    assert respx.calls.call_count == 4
+    assert respx.calls.call_count == 2  # health puis /marche/ES/series (D-036)
 
 
 # --------------------------------------------------------------------- _etat_ou_chauffer

@@ -30,7 +30,7 @@ convention = "google"
 [tool.pytest.ini_options]
 testpaths = ["tests", "paper_trading", "audit"]
 pythonpath = ["."]
-addopts = "-v --cov=config --cov=contracts --cov=dashboard --cov=data --cov=indicators --cov=backtest --cov=main --cov=paper_trading --cov=risk --cov=services --cov=strategy --cov=integration --cov=audit --cov=scripts --cov-report=term-missing"
+addopts = "-v --cov=config --cov=contracts --cov=dashboard --cov=data --cov=indicators --cov=backtest --cov=main --cov=paper_trading --cov=risk --cov=services --cov=strategy --cov=integration --cov=audit --cov=scripts --cov=ml --cov=stockage --cov-report=term-missing"
 
 # --- Mesure de couverture : ne compte que le code moteur, jamais les tests eux-mêmes.
 # audit/ et paper_trading/ contiennent leurs fichiers test_*.py au même niveau que le

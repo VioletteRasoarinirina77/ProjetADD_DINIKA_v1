@@ -43,7 +43,9 @@ def calculer_risque(
             exposition_max_dollars=None,
             exposition_limitee=False,
         )
-    distance_stop, stop_loss, take_profit = calculer_niveaux(prix_entree, atr, k, risque.ratio_risque_gain)
+    distance_stop, stop_loss, take_profit = calculer_niveaux(
+        prix_entree, atr, k, risque.ratio_risque_gain, config.taille_tick
+    )
     risque_max = capital_virtuel * risque.pourcentage_risque_par_trade
     risque_par_contrat = distance_stop * config.multiplicateur_contrat
     nombre = math.floor(risque_max / risque_par_contrat) if risque_par_contrat > 0 else 0

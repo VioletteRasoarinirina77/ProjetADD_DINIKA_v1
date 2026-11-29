@@ -9,5 +9,14 @@ htmlcov/
 .ruff_cache/
 *.egg-info/
 .DS_Store
-logs/*
-!logs/.gitkeep
+backend/logs/*
+!backend/logs/.gitkeep
+
+# Données Databento à usage interne DINIKA (licence, DA6) et documents de travail : jamais dans Git
+Reponse_Data_2026-10-26/
+# Paquet temps réel de la Piste Data (barres Databento sous licence, ADR-003) : jamais dans Git
+DocDonneesReels/
+docs/references/
+
+# Sauvegardes de la base Quant (scripts/sauvegarder_base.cmd)
+sauvegardes/

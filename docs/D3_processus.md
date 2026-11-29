@@ -161,9 +161,10 @@ fenêtre retient k = 1,5. Le choix change d'une fenêtre à l'autre : la calibra
    coté). Le take-profit est toujours exécuté à son propre prix, même si la bougie ouvre au-dessus : on ne
    comptabilise aucun gain de gap (décision D-017).
 7. **Coût** : `pnl_points = prix_sortie − prix_entrée − spread` (0,5 point pour ES, appliqué une fois, à la sortie) ;
-   `pnl_dollars = pnl_points × 50 × taille`.
-8. **Frontière entre deux fenêtres TEST** : la zone TEST est simulée d'un seul tenant (D-023, à valider par
-   l'encadreur). Une position ouverte continue sur la fenêtre suivante avec ses stop et take-profit d'entrée ; le
+   `pnl_dollars = pnl_points × 50 × taille − commission × taille` (commission de 5 $ par contrat aller-retour pour
+   ES, D-031 / D-034). Le taux de réussite, calculé en points, n'en dépend pas.
+8. **Frontière entre deux fenêtres TEST** : la zone TEST est simulée d'un seul tenant (D-023, décision
+   raisonnée D-034). Une position ouverte continue sur la fenêtre suivante avec ses stop et take-profit d'entrée ; le
    multiplicateur recalibré ne s'applique qu'aux nouvelles entrées. Seule une position encore ouverte à la toute
    fin des données n'est pas comptée (D-007).
 
@@ -227,9 +228,12 @@ drawdown valent 0, et le panneau D7 l'explique.
 
 | Train / Test | Fenêtres | Trades | Taux de réussite | Sharpe (√252) | Drawdown max |
 |---:|---:|---:|---:|---:|---:|
-| 60 / 20 | 219 | 103 | 42,7 % | 0,441 | 8,5 % |
-| **250 / 60** | **70** | **90** | **44,4 %** | **0,533** | **6,0 %** |
-| 500 / 120 | 32 | 85 | 44,7 % | 0,536 | 6,9 % |
+| 60 / 20 | 219 | 103 | 42,7 % | 0,446 | 8,4 % |
+| **250 / 60** | **70** | **90** | **44,4 %** | **0,529** | **6,1 %** |
+| 500 / 120 | 32 | 85 | 44,7 % | 0,537 | 6,9 % |
+
+Référence « acheter et conserver » sur la même zone TEST 250/60 (T5, sans levier) : rendement +498,9 %, Sharpe
+**0,770**, drawdown **37,8 %**. La stratégie fait moins bien en Sharpe, avec un drawdown six fois plus faible.
 
 **Lecture honnête.** Le projet ne promet aucun gain. Sur 14,5 ans, l'erreur-type du Sharpe annuel est d'environ
 0,26 : un Sharpe de 0,53 en représente environ **deux**, pour **une seule règle et un seul instrument**, sur des prix
@@ -260,7 +264,7 @@ ligne pour la position non clôturée (entrée le 2026-08-03, 2 contrats). 40 / 
 | **D-016** Signal sur la série continue | 47 fenêtres de test sur 70 commençaient par un faux croisement | 250/60 : 106 → 83 trades, Sharpe 0,186 → 0,002 |
 | **D-017** Sortie au gap | un stop touché sortait toujours au prix du stop, même si la bougie ouvrait en dessous | 250/60 : 83 → 82 trades, Sharpe 0,002 → 0,019 |
 | **D-020** Bougie d'entrée testée | un stop ou un take-profit touché le jour de l'entrée n'était détecté qu'à t+2 (biais favorable) | 250/60 : 82 → 82 trades, Sharpe 0,019 → 0,022 ; 500/120 : 86 → 81 trades, Sharpe 0,098 → 0,045 |
-| **D-023** Positions continues entre fenêtres TEST (à valider) | chaque fenêtre TEST était simulée isolément : une position ouverte à sa dernière bougie disparaissait (42 en 250/60, dont 39 gagnantes à cet instant) | 250/60 : 82 → 90 trades, réussite 34,1 % → 44,4 %, Sharpe 0,022 → 0,533, drawdown 17,7 % → 6,0 % |
+| **D-023** Positions continues entre fenêtres TEST (décision raisonnée D-034) | chaque fenêtre TEST était simulée isolément : une position ouverte à sa dernière bougie disparaissait (42 en 250/60, dont 39 gagnantes à cet instant) | 250/60 : 82 → 90 trades, réussite 34,1 % → 44,4 %, Sharpe 0,022 → 0,533, drawdown 17,7 % → 6,0 % |
 | **D-019** Performance | `df.iloc[i]` coûtait 94 % du temps d'un backtest | synthèse D7 de 0,94 s à 0,11 s, **résultats strictement identiques** (2 570 comparaisons, 0 différence) |
 
 Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouveaux sont plus honnêtes.
@@ -300,7 +304,7 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 | 7 | Séparation validation / hors-échantillon (D8) | `pytest tests/backtest/test_hors_echantillon.py --no-cov -q` | 10 passed |
 | 8 | Organisation des modules (réexports) | `pytest tests/backtest/test_reexports.py --no-cov -q` | 4 passed |
 | 9 | Version rapide identique à la version de référence | `pytest tests/backtest/test_simulateur_perf.py --no-cov -q` | 4 passed |
-| 10 | **Valeurs de référence sur le PACK réel** (90 trades, Sharpe 0,533…) | `pytest tests/backtest/test_reference_pack_es.py --no-cov -q` | 1 passed |
+| 10 | **Valeurs de référence sur le PACK réel** (90 trades, Sharpe 0,529…) | `pytest tests/backtest/test_reference_pack_es.py --no-cov -q` | 1 passed |
 | 11 | Rapport reproductible | `pytest tests/scripts/test_generer_rapport_backtest.py --no-cov -q` | 7 passed |
 | 12 | **Bougie d'entrée (D-020)** : stop / take-profit le jour de l'entrée, gaps, priorité au stop | `pytest tests/backtest/test_bougie_entree.py --no-cov -q` | 14 passed |
 | 13 | **Continuité entre fenêtres TEST (D-023)** | `pytest tests/backtest/test_continuite_fenetres.py --no-cov -q` | 5 passed |
@@ -338,8 +342,10 @@ Les anciens chiffres (Sharpe 0,186) étaient en partie des artefacts. Les nouvea
 ## 8. Questions probables du jury
 
 **Votre stratégie n'est pas rentable : à quoi sert ce travail ?**
-À valider un **protocole**, pas une stratégie. Le Sharpe de 0,533 représente environ deux erreurs-types (≈ 0,26) :
-c'est un indice, pas une preuve, pour une seule règle sur un seul instrument. Un protocole honnête doit être capable
+À valider un **protocole**, pas une stratégie. Le Sharpe de 0,529 représente environ deux erreurs-types (≈ 0,26) :
+c'est un indice, pas une preuve, pour une seule règle sur un seul instrument. Sur la même période, acheter et
+conserver obtient un Sharpe de 0,770 (T5) : la règle n'apporte pas de rendement ajusté du risque supérieur ; elle
+réduit seulement fortement le drawdown (6,1 % contre 37,8 %). Un protocole honnête doit être capable
 de dire « pas d'avantage statistique démontré », et aucun résultat passé ne garantit un gain futur.
 
 **Comment garantissez-vous l'absence de fuite d'information du futur ?**
@@ -350,14 +356,15 @@ que le train. Les fenêtres de test sont disjointes.
 Un défaut aux bords des fenêtres créait des croisements fictifs : 47 fenêtres de test sur 70 en 250/60. Le corriger
 a fait passer le Sharpe de 0,186 à 0,002 ; la sortie au gap l'a ramené à 0,019 ; le test de la bougie d'entrée (D-020)
 le porte à 0,022. Enfin, simuler la zone TEST d'un seul tenant (D-023) le porte à 0,533 : 42 positions, surtout
-gagnantes, disparaissaient en fin de fenêtre. Les anciens chiffres étaient en partie des artefacts, dans les deux sens.
+gagnantes, disparaissaient en fin de fenêtre. La commission de 5 $ et le plafond d'exposition (D-034) le placent à
+0,529. Les anciens chiffres étaient en partie des artefacts, dans les deux sens.
 
 **Pourquoi un Sharpe annualisé par √252 alors que le PACK contient aussi les dimanches ?**
 C'est une convention figée (D-009). Avec environ 307 bougies par an, √252 sous-estime légèrement le Sharpe (facteur
 d'environ 1,10) ; ce choix prudent est assumé.
 
 **Que devient une position ouverte à la fin d'une fenêtre ?**
-Elle continue sur la fenêtre suivante avec ses stop et take-profit d'entrée (D-023, à valider par l'encadreur) :
+Elle continue sur la fenêtre suivante avec ses stop et take-profit d'entrée (D-023, décision raisonnée D-034) :
 c'est ce qui se passerait en réel, où l'on recalibre un paramètre sans fermer les positions en cours. Les
 alternatives étaient de la clôturer au dernier Close (sortie artificielle) ou de l'ignorer, ce qui biaisait le
 résultat. Seule la position encore ouverte en fin de données n'est pas comptée (D-007).
@@ -377,13 +384,14 @@ traite en sortant à l'Open (D-017), et la perte n'est alors pas bornée par la 
 
 ## 9. Limites et points ouverts
 
-- **Positions continues entre fenêtres TEST** (D-023) : choix à valider par l'encadreur ; la position encore
+- **Positions continues entre fenêtres TEST** (D-023) : décision raisonnée (D-034), à présenter à l'encadreur ; la position encore
   ouverte en fin de données n'est pas comptée (D-007). La calibration simule toujours chaque train isolément.
-- **Coûts simplifiés** : spread fixe de 0,5 point, sans commission ni glissement autre que le gap sous le stop.
+- **Coûts simplifiés** : spread fixe de 0,5 point et commission de 5 $ par contrat (ordre de grandeur, source à citer),
+  sans glissement autre que le gap sous le stop.
 - **Risque par trade** (D-021) : le dimensionnement vise 1 % du capital courant ; mesuré sur le PACK (k = 2,5), la
   pire perte est de 1,02 % du capital courant. Un gap à l'ouverture reste possible avec d'autres paramètres.
-  Le coupe-circuit de perte maximale globale (D-028) et le plafond d'exposition notionnelle par trade existent
-  mais sont désactivés par défaut : leurs valeurs sont à fixer par l'encadreur.
+  Pour ES, le coupe-circuit de perte maximale globale est à 10 % (D-028) et l'exposition notionnelle d'un trade est
+  plafonnée à 100 % du capital (D-034) ; le coupe-circuit ne se déclenche pas sur l'historique ES.
 - **Prix non alignés sur le tick** : la série continue étant ajustée par ratio, seuls 76 prix sur 4 453 sont des
   multiples de 0,25 ; les stops ne sont donc pas arrondis au tick (D-021).
 - **Prix ajustés par ratio** (D-018) : série continue dont les anciens prix sont multipliés par un facteur de 0,87 à

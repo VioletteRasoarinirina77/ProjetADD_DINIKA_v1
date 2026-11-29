@@ -27,55 +27,19 @@ def _candles_depuis_csv():
     ]
 
 
+
+def _mock_health():
+    respx.get(f"{BASE_URL}/health").mock(return_value=httpx.Response(200, json={"statut": "ok"}))
+
+
 @respx.mock
-def test_obtenir_bougies_via_api_suit_le_protocole_qualite_puis_gaps_puis_candles(
-    monkeypatch,
-):
-    monkeypatch.setenv(
-        "PISTE_DATA_API_URL",
-        BASE_URL,
-    )
-
-    respx.get(f"{BASE_URL}/health").mock(
-        return_value=httpx.Response(
-            200,
-            json={"statut": "ok"},
-        )
-    )
-
-    respx.get(
-        f"{BASE_URL}/api/v1/instruments/ES/quality"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "valid": True,
-                "errors": [],
-            },
-        )
-    )
-
-    respx.get(
-        f"{BASE_URL}/api/v1/instruments/ES/gaps"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "has_gaps": False,
-                "gap_count": 0,
-                "gaps": [],
-                "error": None,
-            },
-        )
-    )
-
-    respx.get(
-        f"{BASE_URL}/api/v1/instruments/ES/candles"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json=_candles_depuis_csv(),
-        )
+def test_obtenir_bougies_via_api_lit_la_route_marche_apres_health(monkeypatch):
+    """Depuis le 2026-10-23 (DA2) : health -> /marche/{id}/series?horizon=1d ; les anciennes routes
+    /api/v1/instruments/... (fichier figé au 13/09/2026) ne sont plus appelées."""
+    monkeypatch.setenv("PISTE_DATA_API_URL", BASE_URL)
+    _mock_health()
+    respx.get(f"{BASE_URL}/marche/ES/series").mock(
+        return_value=httpx.Response(200, json=_candles_depuis_csv())
     )
 
     bougies = main.obtenir_bougies_via_api("ES")
@@ -83,126 +47,37 @@ def test_obtenir_bougies_via_api_suit_le_protocole_qualite_puis_gaps_puis_candle
     assert len(bougies) == 1
     assert bougies[0].instrument_id == "ES"
     assert bougies[0].timeframe == "1D"
-
-    # Séquence attendue :
-    # health -> quality -> gaps -> candles
-    assert respx.calls.call_count == 4
-
-    urls = [
-        str(call.request.url)
-        for call in respx.calls
-    ]
-
-    assert urls[0] == f"{BASE_URL}/health"
-    assert urls[1] == f"{BASE_URL}/api/v1/instruments/ES/quality"
-    assert urls[2] == f"{BASE_URL}/api/v1/instruments/ES/gaps"
-    assert urls[3] == f"{BASE_URL}/api/v1/instruments/ES/candles"
+    chemins = [call.request.url.path for call in respx.calls]
+    assert chemins == ["/health", "/marche/ES/series"]
+    assert respx.calls.last.request.url.params["horizon"] == "1d"
 
 
 @respx.mock
-def test_obtenir_bougies_via_api_refuse_des_donnees_invalidees(
-    monkeypatch,
-):
-    monkeypatch.setenv(
-        "PISTE_DATA_API_URL",
-        BASE_URL,
+def test_obtenir_bougies_via_api_refuse_des_donnees_incoherentes(monkeypatch):
+    """Doublon d'horodatage : DataRepository lève ValueError, que main.py transforme en HTTP 502."""
+    monkeypatch.setenv("PISTE_DATA_API_URL", BASE_URL)
+    _mock_health()
+    respx.get(f"{BASE_URL}/marche/ES/series").mock(
+        return_value=httpx.Response(200, json=_candles_depuis_csv() * 2)
     )
 
-    respx.get(f"{BASE_URL}/health").mock(
-        return_value=httpx.Response(
-            200,
-            json={"statut": "ok"},
-        )
-    )
-
-    respx.get(
-        f"{BASE_URL}/api/v1/instruments/ES/quality"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "valid": False,
-                "errors": [
-                    "prix negatif detecte"
-                ],
-            },
-        )
-    )
-
-    # La Piste DATA déclare les données invalides.
-    # DataRepository lève ValueError.
-    # main.py transforme cette erreur en HTTPException 502.
     with pytest.raises(HTTPException) as exc_info:
         main.obtenir_bougies_via_api("ES")
 
     assert exc_info.value.status_code == 502
-    assert "prix negatif detecte" in exc_info.value.detail
+    assert "double" in exc_info.value.detail
 
 
 @respx.mock
-def test_gaps_detectes_sont_journalises_sans_bloquer(
-    monkeypatch,
-):
-    monkeypatch.setenv(
-        "PISTE_DATA_API_URL",
-        BASE_URL,
-    )
-
-    # Données de gaps définies directement dans le test.
-    # Les informations de gaps sont définies directement dans le test.
-    gaps_reels = {
-        "has_gaps": True,
-        "gap_count": 1,
-        "gaps": [
-            {
-                "date_debut": "2026-09-02T00:00:00Z",
-                "date_fin": "2026-09-03T00:00:00Z",
-            }
-        ],
-        "error": None,
-    }
-
-    respx.get(f"{BASE_URL}/health").mock(
-        return_value=httpx.Response(
-            200,
-            json={"statut": "ok"},
-        )
-    )
-
-    respx.get(
-        f"{BASE_URL}/api/v1/instruments/ES/quality"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "valid": True,
-                "errors": [],
-            },
-        )
-    )
-
-    respx.get(
-        f"{BASE_URL}/api/v1/instruments/ES/gaps"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json=gaps_reels,
-        )
-    )
-
-    respx.get(
-        f"{BASE_URL}/api/v1/instruments/ES/candles"
-    ).mock(
-        return_value=httpx.Response(
-            200,
-            json=_candles_depuis_csv(),
-        )
-    )
+def test_un_trou_dans_la_serie_ne_bloque_pas_la_recuperation(monkeypatch):
+    """Un jour manquant (week-end, jour férié, coupure) n'est pas une erreur : les bougies sont rendues."""
+    monkeypatch.setenv("PISTE_DATA_API_URL", BASE_URL)
+    _mock_health()
+    avec_trou = _candles_depuis_csv() + [
+        {**_candles_depuis_csv()[0], "timestamp": "2026-09-04T00:00:00Z"}  # 2 et 3 septembre absents
+    ]
+    respx.get(f"{BASE_URL}/marche/ES/series").mock(return_value=httpx.Response(200, json=avec_trou))
 
     bougies = main.obtenir_bougies_via_api("ES")
 
-    # La présence de gaps ne doit pas bloquer la récupération
-    # des bougies.
-    assert len(bougies) == 1
-    assert bougies[0].instrument_id == "ES"
-    assert bougies[0].timeframe == "1D"
+    assert [b.timestamp.day for b in bougies] == [1, 4]

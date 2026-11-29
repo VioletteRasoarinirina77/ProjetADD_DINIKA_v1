@@ -61,3 +61,16 @@ def test_main_ecrit_bien_le_rapport_sur_disque(tmp_path, monkeypatch):
     module.main()
     assert destination.exists()
     assert "Rapport de backtest walk-forward" in destination.read_text(encoding="utf-8")
+
+
+def test_le_rapport_compare_a_la_reference_acheter_et_conserver():
+    rapport = generer_rapport(**COURT)
+    assert "## Référence « acheter et conserver » (T5)" in rapport
+    assert re.search(r"\| 120 \| 40 \| \d{4}-\d{2}-\d{2} → \d{4}-\d{2}-\d{2} \| -?[\d.]+% \|", rapport)
+
+
+def test_le_rapport_indique_les_regles_de_risque_lues_dans_la_configuration():
+    rapport = generer_rapport(**COURT)
+    assert "commission de 5 $ par contrat aller-retour (D-031)" in rapport
+    assert "plafonnée à 100 % du capital" in rapport
+    assert "après 10 % de perte" in rapport

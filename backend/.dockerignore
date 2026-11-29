@@ -10,3 +10,6 @@ venv/
 .coverage
 htmlcov/
 logs/
+# Données Databento sous licence d'usage interne (DA6) et documents de travail : jamais dans l'image
+Reponse_Data_2026-10-26/
+docs/references/

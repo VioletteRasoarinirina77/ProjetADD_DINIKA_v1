@@ -153,10 +153,14 @@ def simuler_trades_detaille(
                 multiplicateur_atr_stop_override=multiplicateur_atr,
             )
 
-            stop_loss = risque.stop_loss
-            take_profit = risque.take_profit
-            taille_position = risque.taille_position_recommandee
-            en_position = True
+            # D-040 : une taille nulle (capital insuffisant pour un contrat au risque autorisé) n'ouvre
+            # AUCUNE position. Auparavant, une « position de 0 contrat » occupait le compte jusqu'à sa
+            # sortie, bloquait les signaux suivants et comptait comme trade. Même règle que D-037.
+            if risque.taille_position_recommandee > 0:
+                stop_loss = risque.stop_loss
+                take_profit = risque.take_profit
+                taille_position = risque.taille_position_recommandee
+                en_position = True
 
             # Pas de `continue` : la bougie d'entrée t+1 est évaluée immédiatement par le bloc
             # « Gestion de la position » ci-dessous (correction D-020). Une bougie quotidienne

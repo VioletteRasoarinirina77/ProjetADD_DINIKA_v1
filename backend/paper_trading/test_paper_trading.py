@@ -66,3 +66,18 @@ def test_pnl_dollars_a_le_meme_signe_que_le_mouvement_de_prix():
         mouvement_points = trade.prix_sortie - trade.prix_entree
         if mouvement_points > 0:
             assert trade.pnl_dollars > -1.0  # tolère le petit coût de transaction fixe
+
+
+def test_un_trade_de_zero_contrat_n_entre_pas_dans_le_journal():
+    """D-040 : redimensionné sur le capital de D8, un trade qui tombe à 0 contrat n'est pas journalisé."""
+    import pandas as pd
+
+    from paper_trading.simulator import _construire_journal
+
+    index = pd.date_range("2026-01-01", periods=2, freq="D", tz="UTC")
+    df = pd.DataFrame({"atr_14": [50.0, 50.0]}, index=index)  # risque d'un contrat ES bien au-delà de 1 %
+    trade = {"entree_ts": index[1], "sortie_ts": index[1], "prix_entree": 7000.0, "prix_sortie": 7100.0,
+             "pnl_points": 100.0}
+    resultat = _construire_journal([trade], df, "ES", 10_000.0)
+    assert resultat.journal == []
+    assert resultat.capital_final == 10_000.0

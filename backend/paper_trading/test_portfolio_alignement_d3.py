@@ -197,3 +197,26 @@ def test_portefeuille_es_seul_reproduit_exactement_les_trades_de_d3_sur_le_pack(
 
     capital_d3 = CAPITAL + sum(d["pnl_dollars"] for d in trades_d3)
     assert portefeuille.capital_final == pytest.approx(capital_d3, abs=1.0)
+
+
+def test_portefeuille_et_d3_restent_identiques_quand_le_coupe_circuit_se_declenche(monkeypatch):
+    """D-028 / D-034 : à 2 % (sous le drawdown réel d'ES), le coupe-circuit bloque des entrées.
+    Le portefeuille doit bloquer EXACTEMENT les mêmes que D3, commission comprise."""
+    risque = obtenir_config(INSTRUMENT).risque
+    monkeypatch.setattr(risque, "perte_max_globale_pourcentage", 2.0)
+    bougies = PackDataRepository(PACK).candles_validees(INSTRUMENT)
+    k = risque.multiplicateur_atr_stop
+
+    df = ajouter_signaux(ajouter_indicateurs(bougies_vers_dataframe(bougies), INSTRUMENT))
+    trades_d3 = simuler_trades(df, INSTRUMENT, CAPITAL, k)
+    monkeypatch.setattr(risque, "perte_max_globale_pourcentage", None)
+    sans_coupe_circuit = simuler_trades(df, INSTRUMENT, CAPITAL, k)
+    monkeypatch.setattr(risque, "perte_max_globale_pourcentage", 2.0)
+    portefeuille = simuler_portefeuille({INSTRUMENT: bougies}, capital_initial=CAPITAL)
+
+    assert len(trades_d3) < len(sans_coupe_circuit), "le coupe-circuit doit réellement bloquer des entrées"
+    assert [(p.entree_ts, p.sortie_ts, p.taille_position) for p in portefeuille.trades] == [
+        (d["entree_ts"], d["sortie_ts"], d["taille"]) for d in trades_d3
+    ]
+    capital_d3 = CAPITAL + sum(d["pnl_dollars"] for d in trades_d3)
+    assert portefeuille.capital_final == pytest.approx(capital_d3, abs=1.0)

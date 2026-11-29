@@ -192,7 +192,11 @@ def test_exposition_deja_engagee_augmente_avec_une_position_ouverte():
         "GOLD": _serie_qui_monte("GOLD", "COMEX", 2400.0),
         "ES": _serie_qui_monte("ES", "CME", 5800.0),
     }
-    resultat = simuler_portefeuille(bougies, capital_initial=10_000.0, plafond_exposition_ratio=30.0)
+    # 300 000 $ : un contrat ES (≈ 290 000 $) passe le plafond PAR TRADE d'ES (100 % du capital, D-034).
+    # GOLD (sans plafond par trade, ATR minuscule, stop arrondi au tick de 0,10 : D-045) ouvre d'abord
+    # ≈ 7,92 M$ ; le plafond du PORTEFEUILLE (27 x 300 000 $ = 8,1 M$) refuse alors l'entrée ES
+    # (≈ 0,29 M$ de plus), avec une exposition déjà engagée positive.
+    resultat = simuler_portefeuille(bougies, capital_initial=300_000.0, plafond_exposition_ratio=27.0)
 
     expositions_engagees = [r.exposition_deja_engagee for r in resultat.trades_rejetes]
     assert any(e > 0 for e in expositions_engagees)

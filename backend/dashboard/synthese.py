@@ -17,7 +17,7 @@ import time
 from pydantic import BaseModel
 
 from backtest.walk_forward import walk_forward_backtest
-from config.instruments import OrigineDonnees, obtenir_config
+from config.instruments import TAILLE_TEST_DEFAUT, TAILLE_TRAIN_DEFAUT, OrigineDonnees, obtenir_config
 from contracts.schemas import Bougie, ParametresRisqueCalcules, SignalQuantitatif
 from paper_trading.simulator import separer_validation_et_hors_echantillon
 from services.quant_engine import calculer_signal_quantitatif
@@ -54,8 +54,23 @@ class SynthesePanneauRisque(BaseModel):
     nb_trades: int
     nb_bougies_analysees: int
     duree_calcul_secondes: float
+    taille_train: int = TAILLE_TRAIN_DEFAUT
+    taille_test: int = TAILLE_TEST_DEFAUT
     explication_taille_nulle: str | None = None
     bandeau_avertissement: str = BANDEAU_AVERTISSEMENT
+
+
+def protocole_panneau(instrument_id: str, donnees_issues_du_pack: bool) -> tuple[int, int]:
+    """Fenêtres (train, test) du walk-forward de la synthèse D7 (décision raisonnée du 2026-10-23).
+
+    Sur un pack réel : le protocole de référence du rapport D3 et du taux de réussite transmis à D6
+    (250/60), pour qu'un seul protocole soit affiché partout. Sur les fixtures de démonstration, trop
+    courtes pour 250/60 (150 ou 300 bougies) : le protocole court par défaut (60/20).
+    """
+    config = obtenir_config(instrument_id)
+    if donnees_issues_du_pack and config.origine_donnees is OrigineDonnees.REEL_GELE:
+        return config.signal.taille_train_validation, config.signal.taille_test_validation
+    return TAILLE_TRAIN_DEFAUT, TAILLE_TEST_DEFAUT
 
 
 CHAMPS_BOUGIE = tuple(Bougie.model_fields)
@@ -90,8 +105,24 @@ def expliquer_taille_nulle(instrument_id: str, risque: ParametresRisqueCalcules)
         return None
     if risque.risque_par_contrat <= 0:
         return "0 contrat : ATR indisponible (historique trop court pour dimensionner le risque)."
-    pourcentage = obtenir_config(instrument_id).risque.pourcentage_risque_par_trade
+    config = obtenir_config(instrument_id)
+    pourcentage = config.risque.pourcentage_risque_par_trade
     capital_minimal = risque.risque_par_contrat / pourcentage
+    plafond_pct = config.risque.exposition_max_pourcentage_capital
+    if plafond_pct is not None:
+        # Prix d'entrée retrouvé depuis le stop : stop = entrée − distance,
+        # distance = risque par contrat / multiplicateur.
+        valeur_contrat = risque.stop_loss * config.multiplicateur_contrat + risque.risque_par_contrat
+        capital_minimal = max(capital_minimal, valeur_contrat / (plafond_pct / 100.0))
+        if risque.exposition_limitee and risque.risque_par_contrat <= risque.risque_max_dollars:
+            # Le risque autorise au moins un contrat : c'est le plafond d'exposition (pas de levier)
+            # qui bloque.
+            return (
+                f"0 contrat recommandé : la valeur d'UN contrat ({valeur_contrat:,.0f} $) dépasse le plafond "
+                f"d'exposition par trade ({risque.exposition_max_dollars:,.0f} $ = {plafond_pct:g} % de "
+                f"{risque.capital_virtuel:,.0f} $, aucun levier sur un seul trade). Capital virtuel minimal "
+                f"pour 1 contrat avec cette configuration : environ {capital_minimal:,.0f} $."
+            )
     return (
         f"0 contrat recommandé : le risque d'UN contrat ({risque.risque_par_contrat:,.0f} $) dépasse le "
         f"risque autorisé par trade ({risque.risque_max_dollars:,.0f} $ = {pourcentage:.0%} de "
@@ -134,7 +165,10 @@ def construire_synthese_panneau_risque(
         bougies = bougies[-fenetre_max_bougies:]
 
     zone_validation, _ = separer_validation_et_hors_echantillon(bougies, taille_hors_echantillon)
-    backtest = walk_forward_backtest(zone_validation, instrument_id, capital_virtuel=capital_virtuel)
+    taille_train, taille_test = protocole_panneau(instrument_id, donnees_issues_du_pack)
+    backtest = walk_forward_backtest(
+        zone_validation, instrument_id, taille_train, taille_test, capital_virtuel=capital_virtuel
+    )
     signal = calculer_signal_quantitatif(instrument_id, bougies, capital_virtuel, validation=backtest)
 
     return SynthesePanneauRisque(
@@ -147,6 +181,8 @@ def construire_synthese_panneau_risque(
         taux_reussite=backtest.taux_reussite,
         nb_trades=backtest.nb_trades,
         nb_bougies_analysees=len(bougies),
+        taille_train=taille_train,
+        taille_test=taille_test,
         explication_taille_nulle=expliquer_taille_nulle(instrument_id, signal.risque),
         duree_calcul_secondes=round(time.perf_counter() - debut, 4),
     )

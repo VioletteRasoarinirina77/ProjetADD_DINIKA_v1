@@ -29,6 +29,8 @@ Important :
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pandas as pd
 
 from backtest.equity import courbe_equity
@@ -43,7 +45,7 @@ from config.instruments import (
 )
 from contracts.schemas import Bougie, ProtocoleValidation, ValidationBacktest
 from indicators.technical import ajouter_indicateurs, bougies_vers_dataframe
-from strategy.rules import ajouter_signaux, generer_signaux_entree
+from strategy.rules import COLONNE_SIGNAL_ENTREE, ajouter_signaux, generer_signaux_entree
 
 # Noms réexportés : `simuler_trades`, `calculer_metriques` et `generer_signaux_entree`
 # restent importables depuis ce module (utilisés par paper_trading/ et les tests).
@@ -206,6 +208,7 @@ def walk_forward_backtest_detaille(
     taille_train: int = TAILLE_TRAIN_DEFAUT,
     taille_test: int = TAILLE_TEST_DEFAUT,
     capital_virtuel: float | None = None,
+    filtre_signaux: Callable[[pd.DataFrame, int, int], pd.Series] | None = None,
 ) -> tuple[ValidationBacktest, list[dict], dict | None]:
     """Backtest walk-forward D3 : métriques, trades de la zone TEST et position restée ouverte (ou None).
 
@@ -224,6 +227,10 @@ def walk_forward_backtest_detaille(
         8. calcul des métriques finales.
 
     Le résultat final provient uniquement des fenêtres TEST.
+
+    `filtre_signaux` (D-043, facultatif) : reçoit le DataFrame (indicateurs + signal), la taille de TRAIN
+    et celle de TEST, et renvoie la colonne de signal à utiliser. Il ne modifie que les signaux de la zone
+    TEST, avec les seules informations connues avant chaque fenêtre (ml/filtre_signal.py). None = règle seule.
     """
     capital_virtuel = resoudre_capital_virtuel(instrument_id, capital_virtuel)
     valider_parametres_backtest(
@@ -240,6 +247,8 @@ def walk_forward_backtest_detaille(
             instrument_id,
         )
     )
+    if filtre_signaux is not None:
+        df[COLONNE_SIGNAL_ENTREE] = filtre_signaux(df, taille_train, taille_test)
 
     fenetres = decouper_walk_forward(
         df,

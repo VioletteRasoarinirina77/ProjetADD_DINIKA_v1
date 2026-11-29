@@ -29,13 +29,16 @@ PACK = Path(__file__).parents[2] / "fixtures" / "integration" / "pack_es_v1"
 TAILLE_TRAIN = 250
 TAILLE_TEST = 60
 
-# --- Valeurs de référence figées sur le PACK gelé (état après D-023) ------------------------------
+# --- Valeurs de référence figées sur le PACK gelé (état après D-034) ------------------------------
 # Avant D-023 : 82 trades, 34,1 %, Sharpe 0,022, drawdown 17,7 %.
+# Avant D-034 (commission 5 $, exposition <= 100 % du capital, coupe-circuit 10 %) : Sharpe 0,533,
+# drawdown 0,0604 ; trades et taux de réussite inchangés.
+# Avant D-045 (stop arrondi au tick de 0,25) : Sharpe 0,529 ; trades, taux et drawdown inchangés.
 NB_BOUGIES_PACK = 4453
 NB_TRADES_REFERENCE = 90
 TAUX_REUSSITE_REFERENCE = 0.444
 SHARPE_REFERENCE = 0.533
-DRAWDOWN_REFERENCE = 0.0604
+DRAWDOWN_REFERENCE = 0.0606
 
 # Tolérances : absorbent uniquement l'arrondi des métriques (3 à 4 décimales).
 TOLERANCE_TAUX = 1e-3

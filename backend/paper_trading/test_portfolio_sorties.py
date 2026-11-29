@@ -13,7 +13,9 @@ from contracts.schemas import Bougie
 from paper_trading.portfolio import simuler_portefeuille
 
 PRIX_DEPART = 5000.0
-CAPITAL = 100_000.0
+# Au moins la valeur d'UN contrat (5 000 x 50 $ = 250 000 $) : sans levier sur un seul trade (D-034),
+# un capital plus faible ne permet aucun contrat ES.
+CAPITAL = 1_000_000.0
 
 
 def _serie_es(derniere_bougie, n: int = 40) -> list[Bougie]:
@@ -88,7 +90,7 @@ def test_si_stop_et_profit_sont_touches_dans_la_meme_bougie_le_stop_est_priorita
 
 
 def test_le_pnl_du_trade_est_coherent_avec_multiplicateur_taille_et_spread():
-    """PnL = (sortie - entrée - spread) * multiplicateur * taille (entière)."""
+    """PnL = (sortie - entrée - spread) * multiplicateur * taille - commission * taille (D-031)."""
     config = obtenir_config("ES")
     resultat = _simuler(lambda c: (c + 500, c + 500, c))
     trade = resultat.trades[0]
@@ -97,6 +99,7 @@ def test_le_pnl_du_trade_est_coherent_avec_multiplicateur_taille_et_spread():
         (trade.prix_sortie - trade.prix_entree - config.spread_points)
         * config.multiplicateur_contrat
         * trade.taille_position
+        - config.commission_par_contrat_dollars * trade.taille_position
     )
     assert trade.pnl_dollars == pytest.approx(attendu, abs=0.01)
     assert trade.taille_position == int(trade.taille_position)  # entier de contrats

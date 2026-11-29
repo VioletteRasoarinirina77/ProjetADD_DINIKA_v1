@@ -14,6 +14,7 @@ from dashboard.synthese import (
     empreinte_bougies,
     expliquer_taille_nulle,
     libelle_origine_donnees,
+    protocole_panneau,
 )
 from integration.pack_repository import PackDataRepository
 from risk.position_sizing import calculer_risque
@@ -62,9 +63,9 @@ def test_es_alimentee_par_une_fixture_est_presentee_comme_synthetique():
     assert "SYNTHÉTIQUES" in synthese.libelle_origine
 
 
-def test_es_alimentee_par_le_pack_est_presentee_comme_reelle():
+def test_es_alimentee_par_le_pack_est_presentee_comme_reelle(bougies_pack_es):
     synthese = construire_synthese_panneau_risque(
-        "ES", _bougies("bougies_es_300h.json"), donnees_issues_du_pack=True
+        "ES", bougies_pack_es, donnees_issues_du_pack=True, fenetre_max_bougies=400
     )
     assert synthese.origine_donnees is OrigineDonnees.REEL_GELE
 
@@ -107,7 +108,7 @@ def bougies_pack_es():
 
 def test_par_defaut_es_utilise_le_capital_d012_et_recommande_au_moins_un_contrat(bougies_pack_es):
     synthese = construire_synthese_panneau_risque(
-        "ES", bougies_pack_es, donnees_issues_du_pack=True, fenetre_max_bougies=300
+        "ES", bougies_pack_es, donnees_issues_du_pack=True, fenetre_max_bougies=400
     )
     assert synthese.signal.risque.capital_virtuel == 2_000_000.0
     assert synthese.signal.risque.taille_position_recommandee >= 1
@@ -117,7 +118,7 @@ def test_par_defaut_es_utilise_le_capital_d012_et_recommande_au_moins_un_contrat
 def test_taille_nulle_es_10000_dollars_est_expliquee_avec_les_chiffres(bougies_pack_es):
     synthese = construire_synthese_panneau_risque(
         "ES", bougies_pack_es, donnees_issues_du_pack=True, capital_virtuel=10_000.0,
-        fenetre_max_bougies=300,
+        fenetre_max_bougies=400,
     )
     assert synthese.signal.risque.taille_position_recommandee == 0
     texte = synthese.explication_taille_nulle
@@ -133,7 +134,7 @@ def test_pas_d_explication_quand_au_moins_un_contrat_est_recommande(bougies_pack
         bougies_pack_es,
         donnees_issues_du_pack=True,
         capital_virtuel=5_000_000.0,
-        fenetre_max_bougies=300,
+        fenetre_max_bougies=400,
     )
     assert synthese.signal.risque.taille_position_recommandee >= 1
     assert synthese.explication_taille_nulle is None
@@ -143,13 +144,38 @@ def test_le_capital_minimal_annonce_permet_bien_un_contrat(bougies_pack_es):
     """Cohérence chiffrée : au capital minimal annoncé, la taille recommandée passe à 1."""
     synthese = construire_synthese_panneau_risque(
         "ES", bougies_pack_es, donnees_issues_du_pack=True, capital_virtuel=10_000.0,
-        fenetre_max_bougies=300,
+        fenetre_max_bougies=400,
     )
     rpc = synthese.signal.risque.risque_par_contrat
     capital_min = rpc / 0.01  # pourcentage_risque_par_trade d'ES dans config/instruments.py
     atr = synthese.signal.indicateurs.atr_14
     risque = calculer_risque(bougies_pack_es[-1].close, atr, "ES", capital_min * 1.001)
     assert risque.taille_position_recommandee == 1
+
+
+def test_taille_nulle_par_plafond_d_exposition_est_expliquee_et_le_capital_annonce_suffit():
+    """D-034 : le risque permet 6 contrats, mais UN contrat (≈ 380 000 $) dépasse 100 % de 300 000 $."""
+    prix, atr = 7600.0, 5.0
+    risque = calculer_risque(prix, atr, "ES", 300_000.0)
+    assert risque.taille_position_recommandee == 0 and risque.exposition_limitee
+    texte = expliquer_taille_nulle("ES", risque)
+    assert "plafond d'exposition par trade" in texte
+    assert "aucun levier" in texte
+    capital_annonce = float(texte.split("environ ")[-1].split(" $")[0].replace(",", ""))
+    assert calculer_risque(prix, atr, "ES", capital_annonce * 1.001).taille_position_recommandee == 1
+
+
+def test_le_protocole_du_panneau_est_celui_de_reference_sur_le_pack_reel():
+    assert protocole_panneau("ES", donnees_issues_du_pack=True) == (250, 60)
+    assert protocole_panneau("ES", donnees_issues_du_pack=False) == (60, 20)  # fixtures courtes
+    assert protocole_panneau("GOLD", donnees_issues_du_pack=True) == (60, 20)  # aucun pack réel
+
+
+def test_la_synthese_sur_le_pack_indique_le_protocole_250_60(bougies_pack_es):
+    synthese = construire_synthese_panneau_risque(
+        "ES", bougies_pack_es, donnees_issues_du_pack=True, fenetre_max_bougies=400
+    )
+    assert (synthese.taille_train, synthese.taille_test) == (250, 60)
 
 
 def test_explication_atr_indisponible():

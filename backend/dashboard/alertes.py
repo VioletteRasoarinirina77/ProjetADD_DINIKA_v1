@@ -106,8 +106,9 @@ def _alerte_peu_de_trades(synthese: SynthesePanneauRisque) -> Alerte | None:
             niveau=NiveauAlerte.INFO,
             code="peu_de_trades",
             message=(
-                f"Seulement {synthese.nb_trades} trades sur la période de validation : les métriques "
-                f"restent peu fiables statistiquement en dessous de {NB_TRADES_MINIMUM_FIABLE}."
+                f"Seulement {synthese.nb_trades} trades sur les {synthese.nb_bougies_analysees} bougies "
+                f"analysées par ce panneau : les métriques restent peu fiables statistiquement en dessous "
+                f"de {NB_TRADES_MINIMUM_FIABLE}. Le rapport D3 couvre l'historique complet."
             ),
         )
     return None

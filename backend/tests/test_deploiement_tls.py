@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-RACINE = Path(__file__).parents[1]
+RACINE = Path(__file__).parents[2]  # racine du dépôt : déploiement commun (Compose, Caddy), hors backend/
 
 
 def _compose_tls() -> dict:

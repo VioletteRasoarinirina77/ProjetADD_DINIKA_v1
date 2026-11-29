@@ -31,7 +31,7 @@ def test_catalogue_liste_les_six_indicateurs_et_leur_chauffe():
     es = catalogue["instruments"]["ES"]
     assert es["observations_requises"]["rsi_14"] == 15
     assert es["origine_donnees"] == "reel_gele"
-    assert catalogue["version_contrat"] == "1.1.0"
+    assert catalogue["version_contrat"] == "1.2.0"
 
 
 def test_indicateurs_es_horizon_rend_les_dernieres_bougies_et_egale_le_signal():
@@ -166,3 +166,26 @@ def test_position_erreur_de_calcul_422(monkeypatch):
 def test_position_instrument_synthetique_non_autorise_403(monkeypatch):
     monkeypatch.delenv(main.VARIABLE_ENV_SYNTHETIQUE, raising=False)
     assert client.get("/risque/GOLD/position").status_code == 403
+
+
+# ------------------------------------------------------------------ Instruments (interface React)
+
+
+def test_les_instruments_viennent_de_la_configuration(monkeypatch):
+    monkeypatch.delenv("DINIKA_AUTORISER_SYNTHETIQUE", raising=False)
+    instruments = {i["instrument_id"]: i for i in client.get("/instruments").json()}
+    assert set(instruments) == set(main.INSTRUMENTS)
+    es = instruments["ES"]
+    assert (es["origine_donnees"], es["disponible"], es["taille_tick"], es["multiplicateur_contrat"]) == (
+        "reel_gele", True, 0.25, 50.0
+    )
+    assert (es["taille_train_reference"], es["taille_test_reference"], es["capital_virtuel_defaut"]) == (
+        250, 60, 2_000_000.0
+    )
+    assert instruments["GOLD"]["disponible"] is False
+
+
+def test_un_instrument_synthetique_devient_disponible_sur_autorisation(monkeypatch):
+    monkeypatch.setenv("DINIKA_AUTORISER_SYNTHETIQUE", "1")
+    gold = next(i for i in client.get("/instruments").json() if i["instrument_id"] == "GOLD")
+    assert (gold["disponible"], gold["origine_donnees"]) == (True, "synthetique")

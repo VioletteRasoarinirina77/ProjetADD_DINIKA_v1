@@ -90,7 +90,9 @@ def test_stop_touche_sur_la_bougie_d_entree_sort_le_jour_meme():
     assert t["prix_sortie"] == STOP
     assert t["taille"] == TAILLE
     assert t["pnl_points"] == pytest.approx(_pnl_points(STOP))
-    assert t["pnl_dollars"] == pytest.approx(_pnl_points(STOP) * MULT * TAILLE)
+    assert t["pnl_dollars"] == pytest.approx(
+        _pnl_points(STOP) * MULT * TAILLE - CONFIG.commission_par_contrat_dollars * TAILLE  # D-031
+    )
 
 
 def test_take_profit_touche_sur_la_bougie_d_entree_sort_le_jour_meme():
@@ -173,6 +175,25 @@ def test_stop_et_take_profit_touches_apres_l_entree_le_stop_est_prioritaire():
 
 
 # =========================== CONSÉQUENCES SUR LES TRADES ET L'EQUITY ============================
+
+def test_une_taille_nulle_n_ouvre_aucune_position_et_ne_bloque_pas_le_signal_suivant():
+    # D-040 : ATR énorme sur le 1er signal -> 0 contrat au risque autorisé -> aucune position. Le 2e signal,
+    # à ATR normal, entre normalement. Avant la correction, une « position de 0 contrat » bloquait le 2e.
+    df = _serie([CALME, CALME, TOUCHE_TP, CALME], {0, 1})
+    atr_enorme = CAPITAL * 0.01 / (K * MULT) * 10  # risque d'un contrat = 10 fois le risque autorisé
+    assert calculer_risque(OPEN_ENTREE, atr_enorme, INSTRUMENT, CAPITAL, K).taille_position_recommandee == 0
+    df.loc[df.index[0], "atr_14"] = atr_enorme
+    trades = simuler_trades(df, INSTRUMENT, CAPITAL, K)
+    assert len(trades) == 1
+    assert trades[0]["entree_ts"] == df.index[2]
+    assert trades[0]["taille"] == TAILLE > 0
+
+
+def test_aucun_trade_de_zero_contrat_sur_un_capital_trop_faible():
+    trop_faible = K * ATR * MULT * 50  # 1 % de ce capital = la moitié du risque d'un contrat
+    df = _serie([CALME, TOUCHE_TP, CALME], {0})
+    assert simuler_trades(df, INSTRUMENT, trop_faible, K) == []
+
 
 def test_sortie_le_jour_de_l_entree_libere_la_position_pour_un_signal_de_cette_bougie():
     # Signal en 0 -> entrée Open[1], stop touché en 1. Signal en 1 -> nouvelle entrée Open[2].

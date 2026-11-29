@@ -123,9 +123,11 @@ def test_simuler_trades_stop_loss_touche():
         ),
     )
 
+    # Capital suffisant pour 1 contrat au moins (D-040 : une taille nulle n'ouvre aucune position).
     trades = simuler_trades(
         df,
         "GOLD",
+        1_000_000.0,
     )
 
     assert len(trades) == 1

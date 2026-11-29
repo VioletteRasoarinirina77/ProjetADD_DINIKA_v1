@@ -4,6 +4,7 @@ Champs produits par la Piste Quant (D2/D3/D4) pour la Piste IA (D6), conforméme
 (dépendances D3 -> D6 et D4 -> D6, sens P2 -> P3).
 """
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -121,7 +122,7 @@ def test_get_signal_es_publie_le_contrat_v1_1_complet(client, monkeypatch):
     monkeypatch.delenv("ENVIRONMENT", raising=False)
     signal = client.get("/signal/ES").json()
 
-    assert signal["version_contrat"] == "1.1.0"
+    assert signal["version_contrat"] == "1.2.0"
     assert isinstance(signal["signal_entree"], bool)
     # Taux du walk-forward de référence 250/60 (rapport D3), avec son protocole.
     assert signal["taux_reussite_historique"] == pytest.approx(0.444)
@@ -176,3 +177,55 @@ def test_un_signal_v1_0_reste_valide():
     }
     signal = SignalQuantitatif.model_validate(signal_v1_0)
     assert signal.signal_entree is None and signal.niveau_risque is None
+
+
+# ------------------------------------------------------------------ v1.2.0 (D-041, demandes IA1 et IA4)
+
+
+def test_get_signal_publie_le_protocole_et_la_date_du_taux(client, monkeypatch):
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    avant = datetime.now(UTC)
+    signal = client.get("/signal/ES").json()
+    assert signal["protocole_backtest"] == (
+        "walk-forward glissant 250/60, 70 fenêtres, TEST du 2012-12-20 au 2026-09-09"
+    )
+    date_calcul = datetime.fromisoformat(signal["date_calcul_taux_reussite"].replace("Z", "+00:00"))
+    assert avant <= date_calcul <= datetime.now(UTC)
+
+
+def test_la_date_du_taux_ne_change_pas_quand_le_taux_est_reutilise(client, bougies_es, monkeypatch):
+    """IA4 : le taux, calculé à la chauffe puis réutilisé, garde sa date (D6 signale un taux ancien)."""
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    avant = client.get("/signal/ES").json()
+    derniere = bougies_es[-1]
+    nouvelle = derniere.model_copy(update={"timestamp": derniere.timestamp.replace(day=14)})
+    apres = client.post("/bougie/ES", json=nouvelle.model_dump(mode="json")).json()
+    assert apres["date_calcul_taux_reussite"] == avant["date_calcul_taux_reussite"]
+    assert apres["protocole_backtest"] == avant["protocole_backtest"]
+
+
+def test_sans_taux_ni_protocole_ni_date(client):
+    signal = client.get("/signal/GOLD").json()
+    assert signal["protocole_backtest"] is None
+    assert signal["date_calcul_taux_reussite"] is None
+
+
+def test_un_message_v1_1_reste_valide_et_son_protocole_est_derive():
+    """Un message v1.1 (sans les champs v1.2) reste accepté ; le résumé vient de son protocole."""
+    message = {
+        "version_contrat": "1.1.0", "instrument_id": "ES", "source": "databento", "timeframe": "1D",
+        "timestamp": "2026-09-13T00:00:00Z", "indicateurs": {},
+        "risque": {
+            "taille_position_recommandee": 2, "stop_loss": 7461.4, "take_profit": 7923.7,
+            "capital_virtuel": 2_000_000.0, "risque_max_dollars": 20_000.0, "risque_par_contrat": 7706.6,
+            "exposition_notionnelle": 761_550.0, "pourcentage_risque_engage": 0.0077,
+        },
+        "validation": {"sharpe": 0.6, "drawdown_max": 0.06, "taux_reussite": 0.45, "nb_trades": 86,
+                       "protocole": {"taille_train": 250, "taille_test": 60, "nb_fenetres": 71,
+                                     "debut_test": "2012-12-17T00:00:00Z",
+                                     "fin_test": "2026-09-10T00:00:00Z"}},
+    }
+    signal = SignalQuantitatif.model_validate(message)
+    attendu = "walk-forward glissant 250/60, 71 fenêtres, TEST du 2012-12-17 au 2026-09-10"
+    assert signal.protocole_backtest == attendu
+    assert signal.date_calcul_taux_reussite is None

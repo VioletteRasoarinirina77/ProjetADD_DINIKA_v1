@@ -9,6 +9,12 @@ SHA-256 `23af73a8a6160b45ead19c53503bf5ef56b1a010a63535297eecbc4b1dbb83ac`.
 > Outil d'aide à la décision : aucune exécution d'ordre réel, aucune promesse de gain. Les résultats de backtest
 > sont historiques et ne préjugent pas des performances futures.
 
+**Mise à jour du 2026-10-23.** Les décisions V1 à V12 ont été tranchées par raisonnement par la Piste Quant
+(`docs/decisions.md`, D-034) et appliquées : V1 (D-023), V2 (D-007), V3 (Wilder), V4, V8, V9, V10, V11 et V12 conservées ;
+V5 = 10 % (ES), V6 = 100 % du capital (ES), V7 = 5 $ par contrat (ES). Elles restent à présenter à l'encadreur, qui peut
+les modifier. Résultats 250/60 après D-034 : 90 trades, 44,4 %, Sharpe 0,529, drawdown 6,1 %. Les tableaux ci-dessous
+sont ceux du 2026-10-18.
+
 ---
 
 ## Partie 1 — Décisions à valider (point 8)

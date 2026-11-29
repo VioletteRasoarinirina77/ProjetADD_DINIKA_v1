@@ -80,3 +80,21 @@ def calculer_metriques(trades: list[dict], equity: np.ndarray | None = None) -> 
         taux_reussite=round(taux_reussite, 3),
         nb_trades=len(trades),
     )
+
+
+def metriques_acheter_et_conserver(closes: np.ndarray) -> dict:
+    """Référence « acheter et conserver » (T5, règle raisonnée du 2026-10-23) sur une zone de Close donnée.
+
+    Achat au Close de la première bougie, conservation jusqu'au Close de la dernière, sans levier : la courbe
+    de capital est proportionnelle au prix. Mêmes définitions de Sharpe (√252) et de drawdown que la
+    stratégie (D-009), pour comparer sur la même zone TEST. L'ajustement par ratio de la série (D-018)
+    conserve les rendements en %, donc cette référence n'en dépend pas.
+    """
+    closes = np.asarray(closes, dtype=float)
+    if len(closes) < 2:
+        raise ValueError("Au moins deux Close sont nécessaires pour la référence « acheter et conserver ».")
+    return {
+        "rendement_total": round(float(closes[-1] / closes[0] - 1.0), 4),
+        "sharpe": round(calculer_sharpe_annualise(closes), 3),
+        "drawdown_max": round(calculer_drawdown_equity(closes), 4),
+    }

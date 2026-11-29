@@ -13,7 +13,7 @@
 
 services:
   piste-quant:
-    build: .
+    build: ./backend
     container_name: dinika-piste-quant
     restart: unless-stopped   # A3
     expose:
@@ -23,7 +23,7 @@ services:
       - PISTE_DATA_API_URL=${PISTE_DATA_API_URL:-http://piste-data:8001}
       - DINIKA_AUTORISER_SYNTHETIQUE=${DINIKA_AUTORISER_SYNTHETIQUE:-0}   # D-025
     volumes:
-      - ./logs:/app/logs
+      - ./backend/logs:/app/logs
     networks:
       - reseau-dinika
 
